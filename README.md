@@ -11,7 +11,7 @@ Measured crosstalk cancellation (XTC) for a car, tested on YouTube before buying
 - **Alinhado:** only left/right delay and level.
 - **Sala 30°:** each ear gets what an ideal pair of speakers at ±30° would give it.
 - **Sala 30° mais:** the same, with a finer common EQ on the centred voice.
-- **Sala seca:** the same target with shorter filters: less sound before the voice, a little less precise.
+- **Sala longa:** the same with longer filters from 150 Hz up: less drag after drums, at the cost of more computing.
 
 It has a blind mode and two sliders to centre the voice by ear. An optional centre slider (off by default) lowers what both channels share, for more space and a more distant voice. Test noise on one channel checks a filter by ear: with Sala 30° it should sit about 30° to that side, with Original at the speaker. It works on Firefox for Android and on a computer; a laptop copes better with the long filters. The panel is in Portuguese.
 
@@ -23,7 +23,7 @@ It has a blind mode and two sliders to centre the voice by ear. An optional cent
 `XTC_auscultadores.json` is a headphone preview made with a simulated, tuned car. It is not for loudspeakers.
 
 ## CamillaDSP on a Mac
-`python3 camilla.py XTC_filtro.json` plays everything on the Mac through [CamillaDSP](https://github.com/HEnquist/camilladsp) with the same filter file, and switches mode while it plays. It needs the `camilladsp` program (3 or 4) and BlackHole 2ch. With version 4 it adds two modes with CamillaDSP's own RACE crosstalk cancellation, which uses no measurement. Turn the userscript off while using it. Tested with CamillaDSP 3.0.1 and 4.0.0 on Linux; the Mac side is untested.
+`python3 camilla.py XTC_filtro.json` plays everything on the Mac through [CamillaDSP](https://github.com/HEnquist/camilladsp) with the same filter file, and switches mode while it plays. It needs the `camilladsp` program (3 or 4) and BlackHole 2ch. With version 4 it adds a mode with CamillaDSP's own RACE crosstalk cancellation, which uses no measurement. Turn the userscript off while using it. Tested with CamillaDSP 3.0.1 and 4.0.0 on Linux; the Mac side is untested.
 
 ## Making a filter
 Needs Python with numpy, scipy and soundfile.

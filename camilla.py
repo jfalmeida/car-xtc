@@ -5,7 +5,7 @@ Needs only Python 3, the camilladsp program and BlackHole 2ch. It makes a folder
 CamillaDSP only applies filters. The RACE modes use its own built-in method, with no measurement (version 4 or later)."""
 import sys, os, json, base64, struct, subprocess, signal, random, shutil, re, time, stat, math
 FS=48000   # the rate of the filter file; everything runs at the rate of the chosen output
-RACE={'RACE típico':(3.0,.09,.83),'RACE carro':(6.0,.40,.98)}   # attenuation dB, delay ms, level so that it plays as loud as the others
+RACE={'RACE':(6.0,.40,.98)}   # attenuation dB, delay ms, level so that it plays as loud as the others
 
 def resample(chans,fs):
     """windowed-sinc resampling of a filter from 48 kHz to fs"""

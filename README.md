@@ -2,7 +2,7 @@
 
 Measured crosstalk cancellation (XTC) for a car, tested on YouTube before buying any hardware.
 
-**Status:** tried only in a simulated car and in desktop Chromium. Not yet tried in a real car, on Firefox for Android version 1.0 worked on real YouTube in Firefox for Android, with some dropouts. Version 2.x has run only in desktop Chromium. No filter has been measured in a real car yet..
+**Status:** version 1.0 of the userscript worked on real YouTube in Firefox for Android, with some dropouts. Version 2.x has run only in desktop Chromium. All filter results so far come from simulated cars: nothing has been measured in a real one.
 
 ## The userscript
 `xtc-youtube.user.js` runs the sound of YouTube through a measured 2x2 filter and switches between the modes in the filter file: 

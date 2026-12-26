@@ -2,14 +2,14 @@
 
 Measured crosstalk cancellation (XTC) for a car, tested on YouTube before buying any hardware.
 
-**Status:** tried only in a simulated car and in desktop Chromium. Not yet tried in a real car, on Firefox for Android or on YouTube itself.
+**Status:** tried only in a simulated car and in desktop Chromium. Not yet tried in a real car, on Firefox for Android version 1.0 worked on real YouTube in Firefox for Android, with some dropouts. Version 2 has run only in desktop Chromium. No filter has been measured in a real car yet..
 
 ## The userscript
-`xtc-youtube.user.js` runs the sound of YouTube through a measured 2x2 filter and switches instantly between Original, Suave (soft) and Forte (strong). It has a blind A/B/C mode. The panel is in Portuguese.
+`xtc-youtube.user.js` runs the sound of YouTube through a measured 2x2 filter and switches between the modes in the filter file: Original (untouched), Alinhado (only left/right delay and level) and XTC (aligned and cancelled). It has a blind A/B/C mode. It works on Firefox for Android and on a computer; a laptop copes better with the long filters. The panel is in Portuguese.
 
-1. On Firefox for Android, install the Violentmonkey add-on.
+1. In Firefox, install the Violentmonkey add-on.
 2. Open [this link](https://raw.githubusercontent.com/jfalmeida/car-xtc/main/xtc-youtube.user.js) in Firefox and confirm the install.
-3. Open m.youtube.com, play a video, tap **Importar filtro** and pick `XTC_teste.json`. With headphones, Suave plays only on the left and Forte only on the right. That proves the script works.
+3. Open m.youtube.com, play a video, tap **Importar filtro** and pick `XTC_teste.json`. With headphones, "Só esquerdo" plays only on the left and "Só direito" only on the right. That proves the script works.
 4. For the real thing, import the `XTC_filtro.json` made from your own measurements.
 
 ## Making a filter

@@ -5,7 +5,7 @@
   python3 xtc.py filters L1.wav R1.wav [L2.wav R2.wav]  -> filters.npz + report
   python3 xtc.py apply song.flac [...]                  -> blind A/B/C files + key.txt
   python3 xtc.py export [name]                          -> XTC_filtro.json for xtc-youtube.user.js
-  python3 xtc.py testfile                               -> XTC_teste.json: soft = left only, strong = right only
+  python3 xtc.py testfile                               -> XTC_teste.json: left only, right only
 Recordings: L1 = mic at LEFT ear, R1 = mic at RIGHT ear, each of the whole sweep file.
 L2/R2 = second take, used only to check the filters on data they never saw.
 Method: C = I + (H^H H + bI)^-1 H^H (diag(H) - H). Each ear keeps its own-side response,
@@ -13,8 +13,10 @@ so tone and an unknown start time or gain per recording cancel out."""
 import sys, os, random, json, base64
 import numpy as np, soundfile as sf
 from scipy.signal import resample_poly, fftconvolve
-FS=48000; F1,F2=100.,20000.; T=6.; P=8.; LEAD=3.; AMP=.25; N=16384; PRE,POST=512,1536  # filter taps before and after its delay
-VERS={'soft':(300,2000,6.),'strong':(300,5000,10.)}   # low Hz, high Hz, max gain dB
+FS=48000; F1,F2=100.,20000.; T=6.; P=8.; LEAD=3.; AMP=.25; N=16384; PRE,POST=2048,6144  # filter taps before and after its delay
+LO,HI,GMAX=300,3000,10.                # XTC band in Hz, max filter gain in dB
+WIN=np.array([60,40,25,16,10,7])/1000  # window after the first arrival: about 20 cycles, so long in the low mids, short above
+ORIG,ALIGN,XTC='Original','Alinhado','XTC'
 
 def ess():
     t=np.arange(int(T*FS))/FS; k=np.log(F2/F1)
@@ -71,6 +73,18 @@ def window(ir,after):
     return np.roll(ir*w,480-a,axis=1)
 def matrix(l,r,after):
     return np.moveaxis(np.fft.rfft(np.stack([window(l,after),window(r,after)]),N),-1,0)  # [f,ear,speaker]
+def matrix_fdw(l,r):
+    f=np.fft.rfftfreq(N,1/FS); q=np.clip(20/np.maximum(f,1),WIN[-1],WIN[0]); M=[matrix(l,r,w) for w in WIN]
+    p=np.interp(-np.log(q),-np.log(WIN),np.arange(len(WIN))); i=np.minimum(p.astype(int),len(WIN)-2); u=(p-i)[:,None,None]
+    M=np.stack(M); k=np.arange(len(f)); return M[i,k]*(1-u)+M[i+1,k]*u
+def align(l,r):
+    """per-channel delay (samples) and gain that bring both speakers together at the head centre.
+    Uses only left/right differences inside each recording, so the recordings need no common clock"""
+    d=(lag(*window(l,.003))+lag(*window(r,.003)))/2    # right speaker later than left
+    H=matrix(l,r,.008); f=np.fft.rfftfreq(N,1/FS); k=(f>LO)&(f<HI); w=1/f[k]
+    g=.5*np.log10(((np.abs(H[k,0,0])**2*w).sum())/((np.abs(H[k,1,1])**2*w).sum())); g=np.clip(g,-.3,.3)
+    print(f'  left speaker {"earlier" if d>0 else "later"} by {abs(d)/FS*1e3:.2f} ms, own-ear level left-right {20*g:+.1f} dB')
+    return np.array([max(d,0),max(-d,0)]),10**-np.array([max(g,0),max(-g,0)])
 def design(H,lo,hi,gmax):
     f=np.fft.rfftfreq(N,1/FS); C=np.tile(np.eye(2,dtype=complex),(len(f),1,1)); lim=10**(gmax/20)
     lf=np.log2(np.maximum(f,1)); w=np.clip((lf-np.log2(lo/1.3))/np.log2(1.3),0,1)*np.clip((np.log2(hi*1.3)-lf)/np.log2(1.3),0,1)
@@ -81,7 +95,9 @@ def design(H,lo,hi,gmax):
             D=np.linalg.solve(A+b*t*np.eye(2),B)
             if np.linalg.norm(np.eye(2)+D,2)<=lim: break
         C[i]+=w[i]*D
-    c=np.roll(np.fft.irfft(C,N,axis=0),N//4,axis=0); d=N//4; w=np.zeros(N)
+    return trim(np.roll(np.fft.irfft(C,N,axis=0),N//4,axis=0))
+def trim(c):
+    d=N//4; w=np.zeros(N)
     w[d-PRE:d]=.5-.5*np.cos(np.pi*np.minimum(2*np.arange(PRE)/PRE,1)); w[d:d+POST]=.5+.5*np.cos(np.pi*np.maximum(2*np.arange(POST)/POST-1,0))
     return c*w[:,None,None]
 def crosstalk(H,C=None):
@@ -109,16 +125,17 @@ def split(path):
         sf.write(n+'.wav',c,FS,subtype='FLOAT')
 def filters(a):
     print('Recordings'); I=[measure(p) for p in a]
-    H=matrix(I[0],I[1],.008); chk=[('same take, all reflections',matrix(I[0],I[1],.06))]
+    H=matrix_fdw(I[0],I[1]); chk=[('same take, all reflections',matrix(I[0],I[1],.06))]
     if len(I)==4: chk.append(('SECOND TAKE (the one that counts)',matrix(I[2],I[3],.06)))
     out={'H':np.stack([window(I[0],.06),window(I[1],.06)])}
-    for name,(lo,hi,g) in VERS.items():
-        c=design(H,lo,hi,g); out[name]=c; C=np.fft.rfft(c,N,axis=0)
-        for lab,M in chk:
-            b0,b1=bands(M),bands(M,C)
-            print(f'\n{name}, {lab}: separation in dB, before -> after\n   Hz      left ear        right ear')
-            for fc,x,y in zip((315,500,800,1250,2000,3150,5000),b0,b1):
-                print(f'{fc:5d}  {x[0]:5.1f} -> {y[0]:5.1f}   {x[1]:5.1f} -> {y[1]:5.1f}')
+    d,g=align(I[0],I[1]); f=np.fft.rfftfreq(N,1/FS); P=np.exp(-2j*np.pi*f[:,None]*d/FS)*g
+    c=design(H,LO,HI,GMAX); C=np.fft.rfft(c,N,axis=0)
+    out[ALIGN]=trim(np.roll(np.fft.irfft(P[:,:,None]*np.eye(2),N,axis=0),N//4,axis=0)); out[XTC]=trim(np.fft.irfft(C*P[:,None,:],N,axis=0))
+    for lab,M in chk:
+        b0,b1=bands(M),bands(M,np.fft.rfft(out[XTC],N,axis=0))
+        print(f'\n{lab}: separation in dB, before -> after\n   Hz      left ear        right ear')
+        for fc,x,y in zip((315,500,800,1250,2000,3150,5000),b0,b1):
+            print(f'{fc:5d}  {x[0]:5.1f} -> {y[0]:5.1f}   {x[1]:5.1f} -> {y[1]:5.1f}')
     np.savez('filters.npz',**out); print('\nfilters.npz written')
 def run(c,x): return np.stack([sum(fftconvolve(x[:,j],c[:,i,j]) for j in range(2)) for i in range(2)],1)
 def loud(x,H):
@@ -129,27 +146,30 @@ def apply(songs):
     z=np.load('filters.npz'); key=[]
     for p in songs:
         x=load(p); x=x[:,:2] if x.shape[1]>1 else np.repeat(x,2,1); d=np.zeros((N//4+1,2,2)); d[-1]=np.eye(2)
-        v={'original':run(d,x)}; v.update({k:run(z[k],x) for k in VERS})
+        v={ORIG:run(d,x)}; v.update({k:run(z[k],x) for k in (ALIGN,XTC)})
         L=min(map(len,v.values())); v={k:q[:L]/loud(q[:L],z['H']) for k,q in v.items()}   # equal A-weighted level at the ears
         pk=max(np.abs(q).max() for q in v.values()); names=list(v); random.SystemRandom().shuffle(names)
         for l,k in zip('ABC',names):
             o=f'{os.path.splitext(os.path.basename(p))[0]}_{l}.flac'; sf.write(o,v[k]*.89/pk,FS,subtype='PCM_24'); key.append(f'{o} = {k}')
     open('key.txt','w').write('\n'.join(key)+'\n'); print(len(key),'files written, answers in key.txt')
-def write_json(path,name,c,gain,delay):
+def write_json(path,name,c,gain):
+    """c: {label: filter [taps, out, in] with delay PRE, or None for the untouched sound}"""
     b=lambda q: base64.b64encode(np.concatenate([q[:,o,i] for i in range(2) for o in range(2)]).astype('<f4').tobytes()).decode()  # L>L L>R R>L R>R
-    json.dump({'type':'xtc-filter','name':name,'fs':FS,'delay':delay,'original':{'gain':gain['original']},**{k:{'gain':gain[k],'ir':b(c[k])} for k in VERS}},open(path,'w')); print(path)
-def export(name):
+    json.dump({'type':'xtc-filter','version':2,'name':name,'fs':FS,'delay':PRE,'modes':[{'label':k,'gain':gain[k],**({} if q is None else {'ir':b(q)})} for k,q in c.items()]},open(path,'w'),ensure_ascii=False); print(path)
+def level(c,H):
     """gains: equal A-weighted level at the ears for music-like noise, and no clipping on it"""
-    z=np.load('filters.npz'); r=np.random.default_rng(0); n=FS*20; f=np.fft.rfftfreq(n,1/FS); w=1/np.sqrt(np.maximum(f,40))
+    r=np.random.default_rng(0); n=FS*20; f=np.fft.rfftfreq(n,1/FS); w=1/np.sqrt(np.maximum(f,40)); d=np.zeros((PRE+1,2,2)); d[-1]=np.eye(2)
     a,b,m=(np.fft.irfft(np.fft.rfft(r.normal(size=n))*w,n) for _ in range(3)); x=np.stack([m+.6*a,m+.6*b],1); x/=np.abs(x).max()
-    c={k:z[k][N//4-PRE:N//4+POST] for k in VERS}; d=np.zeros((N//4+1,2,2)); d[-1]=np.eye(2)
-    y={'original':run(d,x),**{k:run(c[k],x) for k in VERS}}; g={k:1/loud(q,z['H']) for k,q in y.items()}
+    y={k:run(d if q is None else q,x) for k,q in c.items()}; g={k:1/loud(q,H) for k,q in y.items()}
     s=max(g[k]*np.abs(y[k]).max() for k in y)*10**(1/20); g={k:float(v/s) for k,v in g.items()}
-    print({k:f'{20*np.log10(v):.1f} dB' for k,v in g.items()}); write_json('XTC_filtro.json',name,c,g,PRE)
+    print({k:f'{20*np.log10(v):.1f} dB' for k,v in g.items()}); return g
+def export(name):
+    z=np.load('filters.npz'); c={ORIG:None,**{k:z[k][N//4-PRE:N//4+POST] for k in (ALIGN,XTC)}}
+    write_json('XTC_filtro.json',name,c,level(c,z['H']))
 def testfile():
-    c={k:np.zeros((PRE+POST,2,2)) for k in VERS}  # -60 dB ends keep it as long, and as heavy, as a real filter
-    for k,i in (('soft',0),('strong',1)): c[k][[0,PRE,-1],i,i]=.001,1,.001
-    write_json('XTC_teste.json','TESTE: Suave = só esquerdo, Forte = só direito',c,dict.fromkeys(['original',*VERS],.7),PRE)
+    c={'Original':None,'Só esquerdo':np.zeros((PRE+POST,2,2)),'Só direito':np.zeros((PRE+POST,2,2))}
+    for i,k in enumerate(('Só esquerdo','Só direito')): c[k][PRE,i,i]=1
+    write_json('XTC_teste.json','TESTE',c,dict.fromkeys(c,.7))
 if __name__=='__main__':
     c=sys.argv[1:] or ['']
     if c[0]=='sweep': sf.write('XTC_sweep.wav',sweep_file(),FS,subtype='PCM_24')

@@ -3,20 +3,23 @@
   python3 xtc.py sweep                                  -> XTC_sweep.wav
   python3 xtc.py split recording.wav                    -> L1 R1 L2 R2.wav, from one recording of XTC_guia.flac
   python3 xtc.py filters L1.wav R1.wav [L2.wav R2.wav]  -> filters.npz + report
-  python3 xtc.py apply song.flac [...]                  -> blind A/B/C files + key.txt
+  python3 xtc.py apply song.flac [...]                  -> blind A, B, C... files + key.txt
   python3 xtc.py export [name]                          -> XTC_filtro.json for xtc-youtube.user.js
   python3 xtc.py testfile                               -> XTC_teste.json: left only, right only
 Recordings: L1 = mic at LEFT ear, R1 = mic at RIGHT ear, each of the whole sweep file.
 L2/R2 = second take, used only to check the filters on data they never saw.
-Method: C = I + (H^H H + bI)^-1 H^H (diag(H) - H). Each ear keeps its own-side response,
-so tone and an unknown start time or gain per recording cancel out."""
+Add --angles 21 48 to filters: left and right speaker, degrees from straight ahead, seen from the driver's head.
+Method: regularised least squares towards what an ideal speaker pair would give at the ears (rigid-sphere head)."""
 import sys, os, random, json, base64
 import numpy as np, soundfile as sf
 from scipy.signal import resample_poly, fftconvolve
+from scipy.special import spherical_jn, spherical_yn, eval_legendre
 FS=48000; F1,F2=100.,20000.; T=6.; P=8.; LEAD=3.; AMP=.25; N=16384; PRE,POST=2048,6144  # filter taps before and after its delay
-LO,HI,GMAX=300,3000,10.                # XTC band in Hz, max filter gain in dB
+LO,HI,GMAX=300,3000,4.                 # XTC band in Hz, max filter gain in dB
 WIN=np.array([60,40,25,16,10,7])/1000  # window after the first arrival: about 20 cycles, so long in the low mids, short above
-ORIG,ALIGN,XTC='Original','Alinhado','XTC'
+ANGLES=[21.,48.]                        # left and right speaker, degrees from straight ahead, seen from the driver's head
+ORIG,ALIGN='Original','Alinhado'
+VIRT={'Sala 30°':30,'Largo 45°':45,'Separado':None}   # target: ideal speaker pair at +-deg, or full separation
 
 def ess():
     t=np.arange(int(T*FS))/FS; k=np.log(F2/F1)
@@ -77,38 +80,54 @@ def matrix_fdw(l,r):
     f=np.fft.rfftfreq(N,1/FS); q=np.clip(20/np.maximum(f,1),WIN[-1],WIN[0]); M=[matrix(l,r,w) for w in WIN]
     p=np.interp(-np.log(q),-np.log(WIN),np.arange(len(WIN))); i=np.minimum(p.astype(int),len(WIN)-2); u=(p-i)[:,None,None]
     M=np.stack(M); k=np.arange(len(f)); return M[i,k]*(1-u)+M[i+1,k]*u
-def align(l,r):
-    """per-channel delay (samples) and gain that bring both speakers together at the head centre.
-    Uses only left/right differences inside each recording, so the recordings need no common clock"""
-    d=(lag(*window(l,.003))+lag(*window(r,.003)))/2    # right speaker later than left
-    H=matrix(l,r,.008); f=np.fft.rfftfreq(N,1/FS); k=(f>LO)&(f<HI); w=1/f[k]
-    g=.5*np.log10(((np.abs(H[k,0,0])**2*w).sum())/((np.abs(H[k,1,1])**2*w).sum())); g=np.clip(g,-.3,.3)
-    print(f'  left speaker {"earlier" if d>0 else "later"} by {abs(d)/FS*1e3:.2f} ms, own-ear level left-right {20*g:+.1f} dB')
-    return np.array([max(d,0),max(-d,0)]),10**-np.array([max(g,0),max(-g,0)])
-def design(H,lo,hi,gmax):
-    f=np.fft.rfftfreq(N,1/FS); C=np.tile(np.eye(2,dtype=complex),(len(f),1,1)); lim=10**(gmax/20)
-    lf=np.log2(np.maximum(f,1)); w=np.clip((lf-np.log2(lo/1.3))/np.log2(1.3),0,1)*np.clip((np.log2(hi*1.3)-lf)/np.log2(1.3),0,1)
-    w=.5-.5*np.cos(np.pi*w)
-    for i in np.nonzero(w)[0]:
-        h=H[i]; A=h.conj().T@h; B=h.conj().T@(np.diag(np.diag(h))-h); t=np.trace(A).real
-        for b in 10**np.arange(-4,2.1,.1):
-            D=np.linalg.solve(A+b*t*np.eye(2),B)
-            if np.linalg.norm(np.eye(2)+D,2)<=lim: break
-        C[i]+=w[i]*D
-    return trim(np.roll(np.fft.irfft(C,N,axis=0),N//4,axis=0))
+f=np.fft.rfftfreq(N,1/FS); J=2j*np.pi*f; EYE=np.tile(np.eye(2,dtype=complex),(len(f),1,1))
+def sphere(az):
+    """rigid-sphere head (radius 8.75 cm, ears at +-100 deg): both ears for a far source at az degrees, right positive"""
+    g=np.geomspace(50,24000,160); o=np.zeros((len(g),2),complex); m=np.cos(np.radians(np.array([az+100,az-100,90])))
+    for i,q in enumerate(g):
+        x=2*np.pi*q*.0875/343; n=np.arange(int(x*1.3+12)); d=spherical_jn(n,x,True)-1j*spherical_yn(n,x,True)
+        v=((2*n+1)*1j**(n-1)/d)@np.array([eval_legendre(k,m) for k in n])/x**2; o[i]=v[:2]
+        if i==0: ph=np.conj(v[2])/abs(v[2])
+    o*=ph; g=np.r_[0,g]; o=np.r_[np.ones((1,2)),o]; return np.stack([np.interp(f,g,o[:,e].real)+1j*np.interp(f,g,o[:,e].imag) for e in (0,1)],1)
+def arrive(a,b,lo=1000,hi=7000,mx=.004):
+    """arrival of a minus arrival of b, seconds, from the early sound only"""
+    def early(x):
+        h=np.fft.irfft(x*((f>150)&(f<9000)),N); k=np.arange(N)-int(np.argmax(np.abs(h)>.35*np.abs(h).max()))
+        return np.fft.rfft(h*np.where(k<-48,0,np.where(k<12,1,np.where(k<36,.5+.5*np.cos(np.pi*(k-12)/24),0))))
+    k=(f>lo)&(f<hi); X=early(a)[k]*np.conj(early(b)[k]); X/=np.abs(X)**.5+1e-30; t=np.arange(-mx,mx,5e-6); return t[np.argmax((np.exp(np.outer(t,J[k]))@X).real)]
+def smooth(P,o=1.):
+    q=np.geomspace(20,24000,240); c=np.r_[0,np.cumsum(P)]; ix=lambda v:np.clip(np.searchsorted(f,v),1,len(f)); a,b=ix(q*2**(-o/2)),ix(q*2**(o/2)); b=np.minimum(np.maximum(b,a+1),len(f)); a=np.minimum(a,b-1)
+    return np.exp(np.interp(np.log(np.maximum(f,20)),np.log(q),np.log((c[b]-c[a])/(b-a)+1e-20)))
+def align(H,say=True):
+    """H with both ears on one clock, and the filter that only lines up the speakers (delay and level).
+    The two recordings share no clock. Differences inside each give the sum of the two interaural delays; ANGLES split it."""
+    a=arrive(H[:,0,0],H[:,0,1]); b=arrive(H[:,1,0],H[:,1,1]); s=b-a
+    if say and s<=1e-4: print('  WARNING: the left speaker does not reach the left ear first. Ears or left/right channels are probably swapped.')
+    p,q=(abs(arrive(v[:,0],v[:,1])) for v in map(sphere,ANGLES)); p=s*p/(p+q); A=H.copy(); A[:,1]*=np.exp(-J*(p-arrive(H[:,1,0],H[:,0,0])))[:,None]
+    d=-(a+b)/2; k=(f>300)&(f<4000); g=np.sqrt([(np.abs(H[k][:,:,j])**2/f[k][:,None]).sum() for j in (0,1)]); g=g.min()/g; C=np.zeros_like(EYE)
+    C[:,0,0]=g[0]*np.exp(-J*max(d,0)); C[:,1,1]=g[1]*np.exp(-J*max(-d,0))
+    if say: print(f'  left speaker {"earlier" if d>0 else "later"} by {abs(d)*1e3:.2f} ms and {"louder" if g[0]<g[1] else "quieter"} by {abs(20*np.log10(g[0]/g[1])):.1f} dB')
+    return A,C
+def target(P,deg):
+    """what each ear should get, scaled and timed to fit the aligned car response P"""
+    T=EYE.copy() if deg is None else np.stack([sphere(-deg),sphere(deg)],2)
+    T=T*np.sqrt(smooth((np.abs(P)**2).sum((1,2)))/smooth((np.abs(T)**2).sum((1,2))))[:,None,None]
+    k=(f>300)&(f<1600); X=((P*T.conj()).sum((1,2)))[k]; X/=np.abs(X)**.5+1e-30; t=np.arange(-.002,.02,5e-6); return T*np.exp(-J*t[np.argmax((np.exp(np.outer(t,J[k]))@X).real)])[:,None,None]
+def design(A,C0,deg,beta=.05):
+    """min |AC-T|^2 + b|C-C0|^2 between LO and HI, with b raised where the filter gain would pass GMAX"""
+    P=A@C0; T=target(P,deg); lf=np.log2(np.maximum(f,1)); l=np.log2(1.3); w=.5-.5*np.cos(np.pi*np.clip((lf-np.log2(LO/1.3))/l,0,1)*np.clip((np.log2(HI*1.3)-lf)/l,0,1)); K=np.nonzero(w)[0]
+    h=A[K]; hh=h.conj().transpose(0,2,1); G=hh@h; R=hh@(T-P)[K]; m=smooth((np.abs(A)**2).sum((1,2)))[K]; lim=10**(GMAX/20)*np.abs(C0).max(); D=np.zeros_like(h); todo=np.ones(len(K),bool)
+    for b in np.geomspace(beta,100,45):
+        S=np.linalg.solve(G+(b*m)[:,None,None]*np.eye(2),R); D[todo]=S[todo]; todo&=np.linalg.norm(C0[K]+D,2,axis=(1,2))>lim
+        if not todo.any(): break
+    C=C0.copy(); C[K]+=w[K][:,None,None]*D; return C
+def fit(A,C,deg):
+    """how close the ears get to the target, in dB per band (0 = as wrong as silence)"""
+    P=A@C; T=target(P,deg); return [-10*np.log10((np.abs(P-T)[k]**2).sum()/(np.abs(T)[k]**2).sum()) for k in ((f>=a)&(f<b) for a,b in ((300,700),(700,1500),(1500,3000)))]
 def trim(c):
     d=N//4; w=np.zeros(N)
     w[d-PRE:d]=.5-.5*np.cos(np.pi*np.minimum(2*np.arange(PRE)/PRE,1)); w[d:d+POST]=.5+.5*np.cos(np.pi*np.maximum(2*np.arange(POST)/POST-1,0))
     return c*w[:,None,None]
-def crosstalk(H,C=None):
-    G=H if C is None else H@C
-    return np.array([np.abs(G[:,0,1])**2/np.abs(G[:,0,0])**2, np.abs(G[:,1,0])**2/np.abs(G[:,1,1])**2])
-def bands(H,C=None):
-    f=np.fft.rfftfreq(N,1/FS); G=H if C is None else H@C; out=[]
-    for fc in (315,500,800,1250,2000,3150,5000):
-        k=(f>fc/2**(1/3))&(f<fc*2**(1/3)); E=(np.abs(G[k])**2).sum(0)
-        out.append((10*np.log10(E[0,0]/E[0,1]),10*np.log10(E[1,1]/E[1,0])))
-    return np.array(out)
 GUIDE=[1571123,3603010,7547301,11186627,14982459,18762130]  # sweep_file() starts in XTC_guia.flac: 2 level checks, L1 R1 L2 R2
 def split(path):
     x=load(path); y=x[:,np.argmax((x**2).sum(0))]; h=deconv(y); B=480
@@ -124,18 +143,12 @@ def split(path):
         if abs((q-g)/FS-t*B/FS)>.5: print('  WARNING: the track was paused or dropped out before this point')
         sf.write(n+'.wav',c,FS,subtype='FLOAT')
 def filters(a):
-    print('Recordings'); I=[measure(p) for p in a]
-    H=matrix_fdw(I[0],I[1]); chk=[('same take, all reflections',matrix(I[0],I[1],.06))]
-    if len(I)==4: chk.append(('SECOND TAKE (the one that counts)',matrix(I[2],I[3],.06)))
-    out={'H':np.stack([window(I[0],.06),window(I[1],.06)])}
-    d,g=align(I[0],I[1]); f=np.fft.rfftfreq(N,1/FS); P=np.exp(-2j*np.pi*f[:,None]*d/FS)*g
-    c=design(H,LO,HI,GMAX); C=np.fft.rfft(c,N,axis=0)
-    out[ALIGN]=trim(np.roll(np.fft.irfft(P[:,:,None]*np.eye(2),N,axis=0),N//4,axis=0)); out[XTC]=trim(np.fft.irfft(C*P[:,None,:],N,axis=0))
-    for lab,M in chk:
-        b0,b1=bands(M),bands(M,np.fft.rfft(out[XTC],N,axis=0))
-        print(f'\n{lab}: separation in dB, before -> after\n   Hz      left ear        right ear')
-        for fc,x,y in zip((315,500,800,1250,2000,3150,5000),b0,b1):
-            print(f'{fc:5d}  {x[0]:5.1f} -> {y[0]:5.1f}   {x[1]:5.1f} -> {y[1]:5.1f}')
+    print('Recordings'); I=[measure(p) for p in a]; A,C0=align(matrix_fdw(I[0],I[1]))
+    F={ALIGN:C0,**{k:design(A,C0,d) for k,d in VIRT.items()}}; out={'H':np.stack([window(I[0],.06),window(I[1],.06)])}
+    for k,C in F.items(): out[k]=trim(np.roll(np.fft.irfft(C,N,axis=0),N//4,axis=0))
+    if len(I)==4:
+        B=align(matrix_fdw(I[2],I[3]),False)[0]; print('\nSecond take, never seen by the filters. Closeness to the target in dB, aligned only -> with filter\n              300-700        700-1500       1500-3000 Hz')
+        for k,d in VIRT.items(): print(f'{k:10s}',*(f'{x:5.1f} -> {y:4.1f} ' for x,y in zip(fit(B,C0,d),fit(B,np.fft.rfft(np.roll(out[k],-(N//4),axis=0),axis=0),d))))
     np.savez('filters.npz',**out); print('\nfilters.npz written')
 def run(c,x): return np.stack([sum(fftconvolve(x[:,j],c[:,i,j]) for j in range(2)) for i in range(2)],1)
 def loud(x,H):
@@ -146,10 +159,10 @@ def apply(songs):
     z=np.load('filters.npz'); key=[]
     for p in songs:
         x=load(p); x=x[:,:2] if x.shape[1]>1 else np.repeat(x,2,1); d=np.zeros((N//4+1,2,2)); d[-1]=np.eye(2)
-        v={ORIG:run(d,x)}; v.update({k:run(z[k],x) for k in (ALIGN,XTC)})
+        v={ORIG:run(d,x)}; v.update({k:run(z[k],x) for k in (ALIGN,*VIRT)})
         L=min(map(len,v.values())); v={k:q[:L]/loud(q[:L],z['H']) for k,q in v.items()}   # equal A-weighted level at the ears
         pk=max(np.abs(q).max() for q in v.values()); names=list(v); random.SystemRandom().shuffle(names)
-        for l,k in zip('ABC',names):
+        for l,k in zip('ABCDEFGH',names):
             o=f'{os.path.splitext(os.path.basename(p))[0]}_{l}.flac'; sf.write(o,v[k]*.89/pk,FS,subtype='PCM_24'); key.append(f'{o} = {k}')
     open('key.txt','w').write('\n'.join(key)+'\n'); print(len(key),'files written, answers in key.txt')
 def write_json(path,name,c,gain):
@@ -164,7 +177,7 @@ def level(c,H):
     s=max(g[k]*np.abs(y[k]).max() for k in y)*10**(1/20); g={k:float(v/s) for k,v in g.items()}
     print({k:f'{20*np.log10(v):.1f} dB' for k,v in g.items()}); return g
 def export(name):
-    z=np.load('filters.npz'); c={ORIG:None,**{k:z[k][N//4-PRE:N//4+POST] for k in (ALIGN,XTC)}}
+    z=np.load('filters.npz'); c={ORIG:None,**{k:z[k][N//4-PRE:N//4+POST] for k in (ALIGN,*VIRT)}}
     write_json('XTC_filtro.json',name,c,level(c,z['H']))
 def testfile():
     c={'Original':None,'Só esquerdo':np.zeros((PRE+POST,2,2)),'Só direito':np.zeros((PRE+POST,2,2))}
@@ -172,6 +185,7 @@ def testfile():
     write_json('XTC_teste.json','TESTE',c,dict.fromkeys(c,.7))
 if __name__=='__main__':
     c=sys.argv[1:] or ['']
+    if '--angles' in c: i=c.index('--angles'); ANGLES[:]=map(float,c[i+1:i+3]); del c[i:i+3]
     if c[0]=='sweep': sf.write('XTC_sweep.wav',sweep_file(),FS,subtype='PCM_24')
     elif c[0]=='split' and len(c)==2: split(c[1])
     elif c[0]=='filters' and len(c) in (3,5): filters(c[1:])

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         XTC for YouTube
 // @namespace    xtc-car-test
-// @version      2.0
+// @version      2.1
 // @description  Applies measured crosstalk-cancellation filters to YouTube, with instant and blind A/B/C
 // @match        https://www.youtube.com/*
 // @match        https://m.youtube.com/*
@@ -15,6 +15,7 @@
 (() => {
   'use strict';
   let filter = null, ctx = null, graph = null, mode = 0, blind = null, open = true, clipAt = 0, late = 0, ref = null, calm = 0;
+  const trimBy = Object.assign({ t: 0, g: 0 }, GM_getValue('trim', {}));   // fine tuning by ear: t samples, g dB, right side against left
   const hooked = new WeakMap();
 
   // ---------- filter file ----------
@@ -50,12 +51,27 @@
         n[m] = ctx.createConvolver(); n[m].normalize = false; n[m].buffer = buf;
       }
       g[m] = new GainNode(ctx, { gain: m === mode ? f.gain : 0 });
-      n[m].connect(g[m]).connect(out);
+      n[m].connect(g[m]);
       if (m === mode) input.connect(n[m]);
     });
+    // Filtered modes pass through the fine tuning; the untouched sound does not.
+    const split = new ChannelSplitterNode(ctx, { numberOfOutputs: 2 }), merge = new ChannelMergerNode(ctx, { numberOfInputs: 2 });
+    const side = [0, 1].map(c => {
+      const d = new DelayNode(ctx, { maxDelayTime: 0.01 }), a = new GainNode(ctx);
+      split.connect(d, c); d.connect(a); a.connect(merge, 0, c); return { d, a };
+    });
+    filter.modes.forEach((f, m) => g[m].connect(f.ir ? split : out)); merge.connect(out);
     const an = new AnalyserNode(ctx, { fftSize: 2048 });
     out.connect(an); out.connect(ctx.destination);
-    graph = { input, out, g, n, an }; turn++; late = 0; ref = null;
+    graph = { input, out, g, n, an, side }; applyTrim(); turn++; late = 0; ref = null;
+  }
+  function applyTrim() {
+    if (!graph) return;
+    // whole samples only, so the delay does not dull the treble; the louder side is lowered, so nothing clips
+    [[Math.max(-trimBy.t, 0), Math.max(-trimBy.g, 0)], [Math.max(trimBy.t, 0), Math.max(trimBy.g, 0)]].forEach(([t, g], c) => {
+      graph.side[c].d.delayTime.value = t / 48000;
+      graph.side[c].a.gain.setTargetAtTime(10 ** (-g / 20), ctx.currentTime, 0.02);
+    });
   }
   function mainVideo() {
     const v = [...document.querySelectorAll('video')].filter(e => e.currentSrc || e.src);
@@ -105,7 +121,20 @@
   let btns = [];
   const bBlind = el('button', BTN), bLoad = el('button', BTN, 'Importar filtro'), file = el('input', 'display:none');
   file.type = 'file';
-  row.append(title, btnBox); row2.append(bBlind, bLoad, file); box.append(row, row2, msg);
+  row.append(title, btnBox); row2.append(bBlind, bLoad, file);
+  // The delay slider moves the voice left (right side later) or right (right side earlier).
+  const row3 = el('div', 'margin-top:6px;'), sliders = [
+    ['t', 8, 1, 'Voz para a direita ou esquerda (tempo)'], ['g', 4, 0.5, 'Voz para a direita ou esquerda (nível)'],
+  ].map(([k, lim, step, label]) => {
+    const l = el('label', 'display:block;margin:4px 4px 0;'), s = el('input', 'display:block;width:100%;height:32px;margin:0;');
+    Object.assign(s, { type: 'range', min: -lim, max: lim, step }); s.value = -trimBy[k];
+    const name = () => { const v = -trimBy[k]; l.firstChild.data = label + ': ' + (v ? Math.abs(v) + (k === 't' ? ' passos' : ' dB') + (v > 0 ? ' →' : ' ←') : 'centro'); };
+    l.append('', s); name();
+    s.oninput = () => { trimBy[k] = -Number(s.value) || 0; name(); applyTrim(); GM_setValue('trim', { ...trimBy }); };
+    s.ondblclick = () => { s.value = 0; s.oninput(); };
+    row3.append(l); return s;
+  });
+  box.append(row, row2, row3, msg);
   const say = t => { msg.textContent = t; };
   function draw() {
     const all = filter ? filter.modes.map((_, i) => i) : [], list = blind || all;
@@ -120,7 +149,7 @@
       b.setAttribute('aria-pressed', on); b.style.display = open ? '' : 'none';
     });
     bBlind.textContent = blind ? 'Revelar' : 'Modo cego';
-    row2.style.display = open ? 'flex' : 'none'; msg.style.display = open ? '' : 'none';
+    row2.style.display = open ? 'flex' : 'none'; row3.style.display = open ? '' : 'none'; msg.style.display = open ? '' : 'none';
   }
   title.setAttribute('aria-label', 'Mostrar ou esconder o painel XTC');
   title.onclick = () => { open = !open; draw(); };

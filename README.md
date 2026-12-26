@@ -2,10 +2,18 @@
 
 Measured crosstalk cancellation (XTC) for a car, tested on YouTube before buying any hardware.
 
-**Status:** tried only in a simulated car and in desktop Chromium. Not yet tried in a real car, on Firefox for Android version 1.0 worked on real YouTube in Firefox for Android, with some dropouts. Version 2 has run only in desktop Chromium. No filter has been measured in a real car yet..
+**Status:** tried only in a simulated car and in desktop Chromium. Not yet tried in a real car, on Firefox for Android version 1.0 worked on real YouTube in Firefox for Android, with some dropouts. Version 2.x has run only in desktop Chromium. No filter has been measured in a real car yet..
 
 ## The userscript
-`xtc-youtube.user.js` runs the sound of YouTube through a measured 2x2 filter and switches between the modes in the filter file: Original (untouched), Alinhado (only left/right delay and level) and XTC (aligned and cancelled). It has a blind A/B/C mode. It works on Firefox for Android and on a computer; a laptop copes better with the long filters. The panel is in Portuguese.
+`xtc-youtube.user.js` runs the sound of YouTube through a measured 2x2 filter and switches between the modes in the filter file: 
+
+- **Original:** untouched.
+- **Alinhado:** only left/right delay and level.
+- **Sala 30°:** each ear gets what an ideal pair of speakers at ±30° would give it.
+- **Largo 45°:** the same at ±45°.
+- **Separado:** full crosstalk cancellation, like headphones.
+
+It has a blind mode, and two sliders to centre the voice by ear. It works on Firefox for Android and on a computer; a laptop copes better with the long filters. The panel is in Portuguese.
 
 1. In Firefox, install the Violentmonkey add-on.
 2. Open [this link](https://raw.githubusercontent.com/jfalmeida/car-xtc/main/xtc-youtube.user.js) in Firefox and confirm the install.
@@ -20,7 +28,7 @@ Needs Python with numpy, scipy and soundfile.
 
 ```
 python3 xtc.py split recording.wav              L1.wav R1.wav L2.wav R2.wav
-python3 xtc.py filters L1.wav R1.wav L2.wav R2.wav
+python3 xtc.py filters L1.wav R1.wav L2.wav R2.wav --angles 21 48
 python3 xtc.py export "My car"                  XTC_filtro.json
 ```
 
@@ -28,9 +36,12 @@ python3 xtc.py export "My car"                  XTC_filtro.json
 `python3 xtc.py sweep` writes `XTC_sweep.wav` (36 s: left, right, left, right). Record the whole file four times, as L1, R1, L2 and R2, then run `filters` and `export`.
 
 ### Either way
-Use one measurement microphone at the ear canal entrance, sitting in the driving position: left ear, right ear, and both again. The second pair only checks the result. Play the sweeps through the same path you will listen through, and do not touch the volume or the microphone gain once the levels are set.
+`--angles` is the direction of the left and right speaker, in degrees from straight ahead, seen from the driver's head. Use one measurement microphone at the ear canal entrance, sitting in the driving position: left ear, right ear, and both again. The second pair only checks the result. Play the sweeps through the same path you will listen through, and do not touch the volume or the microphone gain once the levels are set.
 
-A filter is valid only for the system, tuning, volume and seat position it was measured with.
+A filter is valid only for the system, tuning, volume, seat position and roughly the cabin temperature it was measured with.
 
 ## Credits
 The voice in `XTC_guia.flac` is synthetic: Piper, pt_PT "tugão" (medium), trained on a CC0 dataset.
+
+## Lab
+`lab/` holds the simulator and the experiments behind these choices, each with its `result.md`. All of it is simulation, with paths from the original workspace (`/home/claude/lab`).

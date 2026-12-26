@@ -22,9 +22,11 @@ ANGLES=[21.,48.]                        # left and right speaker, degrees from s
 ORIG,ALIGN='Original','Alinhado'
 # mode: target (ideal speaker pair at +-deg, None = full separation), window (cycles, shortest s, longest s), regularisation.
 # Short windows and more regularisation: less sound before the voice (pre-echo), a little less precise image.
-VIRT={'Sala 30°':(30,(20,.007,.06),.05),'Sala 30° mais':(30,(20,.007,.06),.05),'Sala longa':(30,(40,.015,.12),.05)}
-VOICE={'Sala 30° mais','Sala longa'}   # modes with a finer common EQ on the centred voice
-LOW={'Sala longa':150}   # lower band edge in Hz where it differs from LO: less drag in the body of a snare
+VIRT={'Sala 30°':(30,(20,.007,.06),.05),'Sala 30° mais':(30,(20,.007,.06),.05),'Sala longa':(30,(40,.015,.12),.05),'Sala máxima':(30,(80,.03,.12),.02)}
+VOICE={'Sala 30° mais','Sala longa','Sala máxima'}   # modes with a finer common EQ on the centred voice
+CAP={'Sala máxima':8.}   # max filter gain in dB where it differs from GMAX
+BOTH={'Sala máxima'}   # modes made from the average of both takes; their check still uses a filter made from the first take alone
+LOW={'Sala longa':150,'Sala máxima':150}   # lower band edge in Hz where it differs from LO: less drag in the body of a snare
 
 def ess():
     t=np.arange(int(T*FS))/FS; k=np.log(F2/F1)
@@ -119,10 +121,10 @@ def target(P,deg):
     T=EYE.copy() if deg is None else np.stack([sphere(-deg),sphere(deg)],2)
     T=T*np.sqrt(smooth((np.abs(P)**2).sum((1,2)))/smooth((np.abs(T)**2).sum((1,2))))[:,None,None]
     k=(f>300)&(f<1600); X=((P*T.conj()).sum((1,2)))[k]; X/=np.abs(X)**.5+1e-30; t=np.arange(-.002,.02,5e-6); return T*np.exp(-J*t[np.argmax((np.exp(np.outer(t,J[k]))@X).real)])[:,None,None]
-def design(A,C0,deg,beta=.05,lo=None):
+def design(A,C0,deg,beta=.05,lo=None,cap=None):
     """min |AC-T|^2 + b|C-C0|^2 between LO and HI, with b raised where the filter gain would pass GMAX"""
     P=A@C0; T=target(P,deg); lf=np.log2(np.maximum(f,1)); l=np.log2(1.3); w=.5-.5*np.cos(np.pi*np.clip((lf-np.log2((lo or LO)/1.3))/l,0,1)*np.clip((np.log2(HI*1.3)-lf)/l,0,1)); K=np.nonzero(w)[0]
-    h=A[K]; hh=h.conj().transpose(0,2,1); G=hh@h; R=hh@(T-P)[K]; m=smooth((np.abs(A)**2).sum((1,2)))[K]; lim=10**(GMAX/20)*np.abs(C0).max(); D=np.zeros_like(h); todo=np.ones(len(K),bool)
+    h=A[K]; hh=h.conj().transpose(0,2,1); G=hh@h; R=hh@(T-P)[K]; m=smooth((np.abs(A)**2).sum((1,2)))[K]; lim=10**((cap or GMAX)/20)*np.abs(C0).max(); D=np.zeros_like(h); todo=np.ones(len(K),bool)
     for b in np.geomspace(beta,100,45):
         S=np.linalg.solve(G+(b*m)[:,None,None]*np.eye(2),R); D[todo]=S[todo]; todo&=np.linalg.norm(C0[K]+D,2,axis=(1,2))>lim
         if not todo.any(): break
@@ -163,12 +165,15 @@ def preecho(H,C):
 def filters(a):
     print('Recordings'); I=[measure(p) for p in a]; C0=align(matrix_fdw(I[0],I[1]))[1]; F={ALIGN:C0}; full=matrix(I[0],I[1],.08)
     print(f'  speaker angles used: {ANGLES[0]:.0f} and {ANGLES[1]:.0f} deg'); out={'H':np.stack([window(I[0],.06),window(I[1],.06)])}
-    for k,(d,w,b) in VIRT.items(): A,c=align(matrix_fdw(I[0],I[1],*w),False); F[k]=design(A,c,d,b,LOW.get(k)); F[k]=voice(A,F[k]) if k in VOICE else F[k]
+    def one(k,J2):
+        d,w,b=VIRT[k]; A,c=align(matrix_fdw(J2[0],J2[1],*w),False); C=design(A,c,d,b,LOW.get(k),CAP.get(k)); return voice(A,C) if k in VOICE else C
+    chk={}
+    for k in VIRT: F[k]=chk[k]=one(k,I[:2]); F[k]=(F[k]+one(k,I[2:]))/2 if k in BOTH and len(I)==4 else F[k]
     for k,C in F.items(): out[k]=trim(np.roll(np.fft.irfft(C,N,axis=0),N//4,axis=0))
     print('\nPre-echo of the voice at the ears, dB (lower is better):',{k:round(float(preecho(full,C)),1) for k,C in F.items()})
     if len(I)==4:
         print('\nSecond take, never seen by the filters. Closeness to the target in dB, aligned only -> with filter\n              150-300        300-700        700-1500       1500-3000 Hz')
-        for k,(d,w,b) in VIRT.items(): B=align(matrix_fdw(I[2],I[3],*w),False)[0]; print(f'{k:10s}',*(f'{x:5.1f} -> {y:4.1f} ' for x,y in zip(fit(B,C0,d),fit(B,np.fft.rfft(np.roll(out[k],-(N//4),axis=0),axis=0),d))))
+        for k,(d,w,b) in VIRT.items(): B=align(matrix_fdw(I[2],I[3],*w),False)[0]; print(f'{k:10s}',*(f'{x:5.1f} -> {y:4.1f} ' for x,y in zip(fit(B,C0,d),fit(B,chk[k],d))))
     np.savez('filters.npz',**out); print('\nfilters.npz written')
 def run(c,x): return np.stack([sum(fftconvolve(x[:,j],c[:,i,j]) for j in range(2)) for i in range(2)],1)
 def loud(x,H):

@@ -12,6 +12,7 @@ Measured crosstalk cancellation (XTC) for a car, tested on YouTube before buying
 - **Sala 30°:** each ear gets what an ideal pair of speakers at ±30° would give it.
 - **Sala 30° mais:** the same, with a finer common EQ on the centred voice.
 - **Sala longa:** the same with longer filters from 150 Hz up: less drag after drums, at the cost of more computing.
+- **Sala máxima:** the driest and most focused, from both takes of the recording. Works best with a still head and costs a little volume.
 
 It has a blind mode and two sliders to centre the voice by ear. An optional centre slider (off by default) lowers what both channels share, for more space and a more distant voice. Test noise on one channel checks a filter by ear: with Sala 30° it should sit about 30° to that side, with Original at the speaker. It works on Firefox for Android and on a computer; a laptop copes better with the long filters. The panel is in Portuguese.
 

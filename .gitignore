@@ -1,0 +1,6 @@
+*.wav
+*.flac
+*.npz
+key.txt
+XTC_filtro.json
+__pycache__/

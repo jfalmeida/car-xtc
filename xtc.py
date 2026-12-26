@@ -13,7 +13,7 @@ so tone and an unknown start time or gain per recording cancel out."""
 import sys, os, random, json, base64
 import numpy as np, soundfile as sf
 from scipy.signal import resample_poly, fftconvolve
-FS=48000; F1,F2=100.,20000.; T=6.; P=8.; LEAD=3.; AMP=.25; N=16384
+FS=48000; F1,F2=100.,20000.; T=6.; P=8.; LEAD=3.; AMP=.25; N=16384; PRE,POST=512,1536  # filter taps before and after its delay
 VERS={'soft':(300,2000,6.),'strong':(300,5000,10.)}   # low Hz, high Hz, max gain dB
 
 def ess():
@@ -81,7 +81,8 @@ def design(H,lo,hi,gmax):
             D=np.linalg.solve(A+b*t*np.eye(2),B)
             if np.linalg.norm(np.eye(2)+D,2)<=lim: break
         C[i]+=w[i]*D
-    c=np.roll(np.fft.irfft(C,N,axis=0),N//4,axis=0); w=np.zeros(N); w[:N//2]=np.hanning(N//2)**.25
+    c=np.roll(np.fft.irfft(C,N,axis=0),N//4,axis=0); d=N//4; w=np.zeros(N)
+    w[d-PRE:d]=.5-.5*np.cos(np.pi*np.minimum(2*np.arange(PRE)/PRE,1)); w[d:d+POST]=.5+.5*np.cos(np.pi*np.maximum(2*np.arange(POST)/POST-1,0))
     return c*w[:,None,None]
 def crosstalk(H,C=None):
     G=H if C is None else H@C
@@ -141,13 +142,14 @@ def export(name):
     """gains: equal A-weighted level at the ears for music-like noise, and no clipping on it"""
     z=np.load('filters.npz'); r=np.random.default_rng(0); n=FS*20; f=np.fft.rfftfreq(n,1/FS); w=1/np.sqrt(np.maximum(f,40))
     a,b,m=(np.fft.irfft(np.fft.rfft(r.normal(size=n))*w,n) for _ in range(3)); x=np.stack([m+.6*a,m+.6*b],1); x/=np.abs(x).max()
-    c={k:z[k][:N//2] for k in VERS}; d=np.zeros((N//4+1,2,2)); d[-1]=np.eye(2)
+    c={k:z[k][N//4-PRE:N//4+POST] for k in VERS}; d=np.zeros((N//4+1,2,2)); d[-1]=np.eye(2)
     y={'original':run(d,x),**{k:run(c[k],x) for k in VERS}}; g={k:1/loud(q,z['H']) for k,q in y.items()}
     s=max(g[k]*np.abs(y[k]).max() for k in y)*10**(1/20); g={k:float(v/s) for k,v in g.items()}
-    print({k:f'{20*np.log10(v):.1f} dB' for k,v in g.items()}); write_json('XTC_filtro.json',name,c,g,N//4)
+    print({k:f'{20*np.log10(v):.1f} dB' for k,v in g.items()}); write_json('XTC_filtro.json',name,c,g,PRE)
 def testfile():
-    c={k:np.zeros((8192,2,2)) for k in VERS}; c['soft'][N//4,0,0]=1; c['strong'][N//4,1,1]=1
-    write_json('XTC_teste.json','TESTE: Suave = só esquerdo, Forte = só direito',c,dict.fromkeys(['original',*VERS],.7),N//4)
+    c={k:np.zeros((PRE+POST,2,2)) for k in VERS}  # -60 dB ends keep it as long, and as heavy, as a real filter
+    for k,i in (('soft',0),('strong',1)): c[k][[0,PRE,-1],i,i]=.001,1,.001
+    write_json('XTC_teste.json','TESTE: Suave = só esquerdo, Forte = só direito',c,dict.fromkeys(['original',*VERS],.7),PRE)
 if __name__=='__main__':
     c=sys.argv[1:] or ['']
     if c[0]=='sweep': sf.write('XTC_sweep.wav',sweep_file(),FS,subtype='PCM_24')

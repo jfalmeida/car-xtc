@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         XTC for YouTube
 // @namespace    xtc-car-test
-// @version      1.0
+// @version      1.1
 // @description  Applies measured crosstalk-cancellation filters to YouTube, with instant and blind A/B/C
 // @match        https://www.youtube.com/*
 // @match        https://m.youtube.com/*
@@ -15,7 +15,7 @@
 (() => {
   'use strict';
   const MODES = ['original', 'soft', 'strong'], NAMES = { original: 'Original', soft: 'Suave', strong: 'Forte' };
-  let filter = null, ctx = null, graph = null, mode = 'original', blind = null, open = true, clipAt = 0;
+  let filter = null, ctx = null, graph = null, mode = 'original', blind = null, open = true, clipAt = 0, late = 0, ref = null, calm = 0;
   const hooked = new WeakMap();
 
   // ---------- filter file ----------
@@ -30,28 +30,51 @@
       if (!f.length || f.length % 4 || !f.every(Number.isFinite)) throw new Error('ficheiro estragado');
       out[m] = { gain: j[m].gain, ir: f };          // 4 blocks: L>L, L>R, R>L, R>R
     }
-    return out;
+    return trim(out);
+  }
+  // Drops the near-silent ends of the filters (under -70 dB of their energy), so the phone has less to compute.
+  function trim(f) {
+    let lead = f.delay, end = 0;
+    for (const m of ['soft', 'strong']) {
+      const ir = f[m].ir, len = ir.length / 4, e = new Float64Array(len);
+      for (let i = 0; i < ir.length; i++) e[i % len] += ir[i] * ir[i];
+      const lim = e.reduce((a, b) => a + b, 0) * 1e-7;
+      let a = 0, b = len, s = 0;
+      while (a < len && (s += e[a]) < lim) a++;
+      s = 0; while (b > a + 1 && (s += e[b - 1]) < lim) b--;
+      lead = Math.min(lead, a); end = Math.max(end, b);
+    }
+    for (const m of ['soft', 'strong']) {
+      const ir = f[m].ir, len = ir.length / 4, n = end - lead, o = new Float32Array(4 * n);
+      for (let c = 0; c < 4; c++) o.set(ir.subarray(c * len + lead, c * len + end), c * n);
+      f[m].ir = o;
+    }
+    f.delay -= lead; f.taps = end - lead;
+    return f;
   }
 
   // ---------- audio: video > in > (delay | convolver | convolver) > own gain > out ----------
+  // Only the branch in use is connected. A new one runs silently for WARM seconds, then they crossfade.
+  const WARM = 0.25;
+  let turn = 0;
   function build() {
-    if (!ctx) ctx = new AudioContext({ sampleRate: 48000 });
+    if (!ctx) ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'playback' });
     if (graph) { graph.input.disconnect(); graph.out.disconnect(); }
-    const input = new GainNode(ctx, { channelCount: 2, channelCountMode: 'explicit' }), out = new GainNode(ctx), g = {};
+    const input = new GainNode(ctx, { channelCount: 2, channelCountMode: 'explicit' }), out = new GainNode(ctx), g = {}, n = {};
     for (const m of MODES) {
-      let n;
-      if (m === 'original') n = new DelayNode(ctx, { maxDelayTime: 1, delayTime: filter.delay / 48000 });
+      if (m === 'original') n[m] = new DelayNode(ctx, { maxDelayTime: 1, delayTime: filter.delay / 48000 });
       else {
         const len = filter[m].ir.length / 4, buf = ctx.createBuffer(4, len, 48000);
         for (let c = 0; c < 4; c++) buf.copyToChannel(filter[m].ir.slice(c * len, (c + 1) * len), c);
-        n = ctx.createConvolver(); n.normalize = false; n.buffer = buf;
+        n[m] = ctx.createConvolver(); n[m].normalize = false; n[m].buffer = buf;
       }
       g[m] = new GainNode(ctx, { gain: m === mode ? filter[m].gain : 0 });
-      input.connect(n).connect(g[m]).connect(out);
+      n[m].connect(g[m]).connect(out);
+      if (m === mode) input.connect(n[m]);
     }
     const an = new AnalyserNode(ctx, { fftSize: 2048 });
     out.connect(an); out.connect(ctx.destination);
-    graph = { input, out, g, an };
+    graph = { input, out, g, n, an }; turn++; late = 0; ref = null;
   }
   function mainVideo() {
     const v = [...document.querySelectorAll('video')].filter(e => e.currentSrc || e.src);
@@ -72,11 +95,20 @@
     try {
       if (!hook()) return say('Abre um vídeo primeiro');
       ctx.resume();
-      const t = ctx.currentTime;
-      for (const k of MODES) {
-        const p = graph.g[k].gain;
-        p.cancelScheduledValues(t); p.setValueAtTime(p.value, t); p.linearRampToValueAtTime(k === m ? filter[k].gain : 0, t + 0.03);
-      }
+      const G = graph, me = ++turn;
+      G.input.connect(G.n[m]);
+      setTimeout(() => {
+        if (me !== turn || G !== graph) return;
+        const t = ctx.currentTime;
+        for (const k of MODES) {
+          const p = G.g[k].gain;
+          p.cancelScheduledValues(t); p.setValueAtTime(p.value, t); p.linearRampToValueAtTime(k === m ? filter[k].gain : 0, t + 0.03);
+        }
+        setTimeout(() => {
+          if (me !== turn || G !== graph) return;
+          for (const k of MODES) if (k !== m) try { G.input.disconnect(G.n[k]); } catch (e) { /* was not connected */ }
+        }, 300);
+      }, WARM * 1000);
       say(filter.name);
     } catch (e) { say('Erro: ' + e.message); }
     draw();
@@ -124,11 +156,21 @@
   };
 
   // ---------- keep up with the page ----------
+  // Counts dropouts: when the audio engine misses a deadline, its clock falls behind the real one.
   const buf = new Float32Array(2048);
+  function watch() {
+    if (ctx.state !== 'running' || document.hidden) { ref = null; return; }
+    const lag = performance.now() / 1000 - ctx.currentTime;
+    if (ref === null || lag < ref) ref = lag;
+    else if (lag - ref > 0.03) { if (++calm >= 2) { late++; ref = lag; calm = 0; } return; }
+    calm = 0;
+    if (late) say(filter.name + ' · saltos: ' + late);
+  }
   setInterval(() => {
     if (!box.isConnected && document.body) document.body.append(box);
     if (!graph) return;
     try { hook(); } catch (e) { say('Erro: ' + e.message); }
+    watch();
     graph.an.getFloatTimeDomainData(buf);
     if (buf.some(x => Math.abs(x) > 1)) { clipAt = Date.now(); title.style.background = '#b3261e'; }
     else if (Date.now() - clipAt > 3000) title.style.background = '#0b6e5f';

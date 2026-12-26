@@ -2,13 +2,15 @@
 """XTC test for the car. Needs numpy, scipy, soundfile.
   python3 xtc.py sweep                                  -> XTC_sweep.wav
   python3 xtc.py split recording.wav                    -> L1 R1 L2 R2.wav, from one recording of XTC_guia.flac
+  python3 xtc.py all recording.wav [name] --pos ...     -> split, filters and export in one go
   python3 xtc.py filters L1.wav R1.wav [L2.wav R2.wav]  -> filters.npz + report
   python3 xtc.py apply song.flac [...]                  -> blind A, B, C... files + key.txt
   python3 xtc.py export [name]                          -> XTC_filtro.json for xtc-youtube.user.js
   python3 xtc.py testfile                               -> XTC_teste.json: left only, right only
 Recordings: L1 = mic at LEFT ear, R1 = mic at RIGHT ear, each of the whole sweep file.
 L2/R2 = second take, used only to check the filters on data they never saw.
-Add --angles 21 48 to filters: left and right speaker, degrees from straight ahead, seen from the driver's head.
+Add --pos 60 38 60 60 98 60 to filters: cm from the middle of the head to each mid, forward side down (left), then right.
+Or --angles 26 52: the same as sideways angles in degrees.
 Method: regularised least squares towards what an ideal speaker pair would give at the ears (rigid-sphere head)."""
 import sys, os, random, json, base64
 import numpy as np, soundfile as sf
@@ -16,10 +18,12 @@ from scipy.signal import resample_poly, fftconvolve
 from scipy.special import spherical_jn, spherical_yn, eval_legendre
 FS=48000; F1,F2=100.,20000.; T=6.; P=8.; LEAD=3.; AMP=.25; N=16384; PRE,POST=2048,6144  # filter taps before and after its delay
 LO,HI,GMAX=300,3000,4.                 # XTC band in Hz, max filter gain in dB
-WIN=np.array([60,40,25,16,10,7])/1000  # window after the first arrival: about 20 cycles, so long in the low mids, short above
 ANGLES=[21.,48.]                        # left and right speaker, degrees from straight ahead, seen from the driver's head
 ORIG,ALIGN='Original','Alinhado'
-VIRT={'Sala 30°':30,'Largo 45°':45,'Separado':None}   # target: ideal speaker pair at +-deg, or full separation
+# mode: target (ideal speaker pair at +-deg, None = full separation), window (cycles, shortest s, longest s), regularisation.
+# Short windows and more regularisation: less sound before the voice (pre-echo), a little less precise image.
+VIRT={'Sala 30°':(30,(20,.007,.06),.05),'Sala 30° mais':(30,(20,.007,.06),.05),'Sala seca':(30,(4,.0025,.012),.2)}
+VOICE={'Sala 30° mais'}   # modes with a finer common EQ on the centred voice
 
 def ess():
     t=np.arange(int(T*FS))/FS; k=np.log(F2/F1)
@@ -76,8 +80,9 @@ def window(ir,after):
     return np.roll(ir*w,480-a,axis=1)
 def matrix(l,r,after):
     return np.moveaxis(np.fft.rfft(np.stack([window(l,after),window(r,after)]),N),-1,0)  # [f,ear,speaker]
-def matrix_fdw(l,r):
-    f=np.fft.rfftfreq(N,1/FS); q=np.clip(20/np.maximum(f,1),WIN[-1],WIN[0]); M=[matrix(l,r,w) for w in WIN]
+def matrix_fdw(l,r,cycles=20,tmin=.007,tmax=.06):
+    WIN=np.geomspace(tmax,tmin,6)   # window after the first arrival: `cycles` periods, within limits
+    f=np.fft.rfftfreq(N,1/FS); q=np.clip(cycles/np.maximum(f,1),WIN[-1],WIN[0]); M=[matrix(l,r,w) for w in WIN]
     p=np.interp(-np.log(q),-np.log(WIN),np.arange(len(WIN))); i=np.minimum(p.astype(int),len(WIN)-2); u=(p-i)[:,None,None]
     M=np.stack(M); k=np.arange(len(f)); return M[i,k]*(1-u)+M[i+1,k]*u
 f=np.fft.rfftfreq(N,1/FS); J=2j*np.pi*f; EYE=np.tile(np.eye(2,dtype=complex),(len(f),1,1))
@@ -126,6 +131,9 @@ def tone(A,C0,C):
     the 1/3-octave level it has with alignment only. Boost at most 3 dB, cut at most 6 dB"""
     M=np.array([[1,.5],[.5,1]]); p=lambda X:smooth(np.einsum('fij,jk,fik->f',X,M,X.conj()).real,1/3); g=np.clip(np.sqrt(p(A@C0)/p(A@C)),.5,2**.5)
     w=np.clip(np.log2(np.maximum(f,1)/200)/np.log2(1.5),0,1)*np.clip(np.log2(5000/np.maximum(f,1))/np.log2(1.3),0,1); return C*(g**w)[:,None,None]
+def voice(H,C,o=1/6):
+    """finer common EQ: evens out the ripple that reflections leave on a centred voice. Boost at most 3 dB, cut at most 6"""
+    p=lambda o:smooth((np.abs((H@C).sum(2))**2).mean(1),o); g=np.sqrt(np.clip(p(1.)/p(o),.25,2.)); w=np.clip(np.log2(np.maximum(f,1)/200)/np.log2(1.5),0,1)*np.clip(np.log2(5000/np.maximum(f,1))/np.log2(1.3),0,1); return C*(g**w)[:,None,None]
 def fit(A,C,deg):
     """how close the ears get to the target, in dB per band (0 = as wrong as silence)"""
     P=A@C; T=target(P,deg); return [-10*np.log10((np.abs(P-T)[k]**2).sum()/(np.abs(T)[k]**2).sum()) for k in ((f>=a)&(f<b) for a,b in ((300,700),(700,1500),(1500,3000)))]
@@ -147,13 +155,19 @@ def split(path):
         c=y[a:b]; pk=20*np.log10(np.abs(c).max()); print(f'  {n}: starts at {q/FS:.1f} s, peak {pk:.0f} dBFS, offset {(q-g)/FS-t*B/FS:+.2f} s')
         if abs((q-g)/FS-t*B/FS)>.5: print('  WARNING: the track was paused or dropped out before this point')
         sf.write(n+'.wav',c,FS,subtype='FLOAT')
+def preecho(H,C):
+    """energy more than 5 ms before the main arrival of a centred voice, 300-3500 Hz, against the total"""
+    w=np.clip(np.log2(np.maximum(f,1)/300)*3,0,1)*np.clip(np.log2(3500/np.maximum(f,1))*3,0,1)
+    e=(np.fft.irfft((H@C).sum(2)*w[:,None]*np.exp(-J*.05)[:,None],N,axis=0)**2).sum(1); k=int(np.argmax(np.convolve(e,np.ones(48),'same'))); return 10*np.log10(e[max(0,k-1920):k-240].sum()/e.sum()+1e-9)
 def filters(a):
-    print('Recordings'); I=[measure(p) for p in a]; A,C0=align(matrix_fdw(I[0],I[1]))
-    F={ALIGN:C0,**{k:design(A,C0,d) for k,d in VIRT.items()}}; out={'H':np.stack([window(I[0],.06),window(I[1],.06)])}
+    print('Recordings'); I=[measure(p) for p in a]; C0=align(matrix_fdw(I[0],I[1]))[1]; F={ALIGN:C0}; full=matrix(I[0],I[1],.06)
+    print(f'  speaker angles used: {ANGLES[0]:.0f} and {ANGLES[1]:.0f} deg'); out={'H':np.stack([window(I[0],.06),window(I[1],.06)])}
+    for k,(d,w,b) in VIRT.items(): A,c=align(matrix_fdw(I[0],I[1],*w),False); F[k]=design(A,c,d,b); F[k]=voice(A,F[k]) if k in VOICE else F[k]
     for k,C in F.items(): out[k]=trim(np.roll(np.fft.irfft(C,N,axis=0),N//4,axis=0))
+    print('\nPre-echo of the voice at the ears, dB (lower is better):',{k:round(float(preecho(full,C)),1) for k,C in F.items()})
     if len(I)==4:
-        B=align(matrix_fdw(I[2],I[3]),False)[0]; print('\nSecond take, never seen by the filters. Closeness to the target in dB, aligned only -> with filter\n              300-700        700-1500       1500-3000 Hz')
-        for k,d in VIRT.items(): print(f'{k:10s}',*(f'{x:5.1f} -> {y:4.1f} ' for x,y in zip(fit(B,C0,d),fit(B,np.fft.rfft(np.roll(out[k],-(N//4),axis=0),axis=0),d))))
+        print('\nSecond take, never seen by the filters. Closeness to the target in dB, aligned only -> with filter\n              300-700        700-1500       1500-3000 Hz')
+        for k,(d,w,b) in VIRT.items(): B=align(matrix_fdw(I[2],I[3],*w),False)[0]; print(f'{k:10s}',*(f'{x:5.1f} -> {y:4.1f} ' for x,y in zip(fit(B,C0,d),fit(B,np.fft.rfft(np.roll(out[k],-(N//4),axis=0),axis=0),d))))
     np.savez('filters.npz',**out); print('\nfilters.npz written')
 def run(c,x): return np.stack([sum(fftconvolve(x[:,j],c[:,i,j]) for j in range(2)) for i in range(2)],1)
 def loud(x,H):
@@ -190,11 +204,14 @@ def testfile():
     write_json('XTC_teste.json','TESTE',c,dict.fromkeys(c,.7))
 if __name__=='__main__':
     c=sys.argv[1:] or ['']
+    if '--pos' in c:   # cm from the middle of the head to each mid: forward side down (left), forward side down (right)
+        i=c.index('--pos'); p=np.abs(np.array(list(map(float,c[i+1:i+7]))).reshape(2,3)); ANGLES[:]=np.degrees(np.arcsin(p[:,1]/np.linalg.norm(p,axis=1))); del c[i:i+7]
     if '--angles' in c: i=c.index('--angles'); ANGLES[:]=map(float,c[i+1:i+3]); del c[i:i+3]
     if c[0]=='sweep': sf.write('XTC_sweep.wav',sweep_file(),FS,subtype='PCM_24')
     elif c[0]=='split' and len(c)==2: split(c[1])
     elif c[0]=='filters' and len(c) in (3,5): filters(c[1:])
     elif c[0]=='apply' and len(c)>1: apply(c[1:])
+    elif c[0]=='all' and len(c)>1: split(c[1]); filters(['L1.wav','R1.wav','L2.wav','R2.wav']); export(' '.join(c[2:]) or 'Carro')
     elif c[0]=='export': export(' '.join(c[1:]) or 'Tesla')
     elif c[0]=='testfile': testfile()
     else: print(__doc__)

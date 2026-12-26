@@ -10,15 +10,20 @@ Measured crosstalk cancellation (XTC) for a car, tested on YouTube before buying
 - **Original:** untouched.
 - **Alinhado:** only left/right delay and level.
 - **Sala 30°:** each ear gets what an ideal pair of speakers at ±30° would give it.
-- **Largo 45°:** the same at ±45°.
-- **Separado:** full crosstalk cancellation, like headphones.
+- **Sala 30° mais:** the same, with a finer common EQ on the centred voice.
+- **Sala seca:** the same target with shorter filters: less sound before the voice, a little less precise.
 
-It has a blind mode and two sliders to centre the voice by ear. An optional centre slider (off by default) lowers what both channels share, for more space and a more distant voice. Test noise on one channel checks a filter by ear: with Separado it should sit beside your head, with Sala 30° about 30° to that side, with Original at the speaker. It works on Firefox for Android and on a computer; a laptop copes better with the long filters. The panel is in Portuguese.
+It has a blind mode and two sliders to centre the voice by ear. An optional centre slider (off by default) lowers what both channels share, for more space and a more distant voice. Test noise on one channel checks a filter by ear: with Sala 30° it should sit about 30° to that side, with Original at the speaker. It works on Firefox for Android and on a computer; a laptop copes better with the long filters. The panel is in Portuguese.
 
 1. In Firefox, install the Violentmonkey add-on.
 2. Open [this link](https://raw.githubusercontent.com/jfalmeida/car-xtc/main/xtc-youtube.user.js) in Firefox and confirm the install.
 3. Open m.youtube.com, play a video, tap **Importar filtro** and pick `XTC_teste.json`. With headphones, "Só esquerdo" plays only on the left and "Só direito" only on the right. That proves the script works.
 4. For the real thing, import the `XTC_filtro.json` made from your own measurements.
+
+`XTC_auscultadores.json` is a headphone preview made with a simulated, tuned car. It is not for loudspeakers.
+
+## CamillaDSP on a Mac
+`python3 camilla.py XTC_filtro.json` plays everything on the Mac through [CamillaDSP](https://github.com/HEnquist/camilladsp) with the same filter file, and switches mode while it plays. It needs the `camilladsp` program (3 or 4) and BlackHole 2ch. With version 4 it adds two modes with CamillaDSP's own RACE crosstalk cancellation, which uses no measurement. Turn the userscript off while using it. Tested with CamillaDSP 3.0.1 and 4.0.0 on Linux; the Mac side is untested.
 
 ## Making a filter
 Needs Python with numpy, scipy and soundfile.
@@ -27,16 +32,15 @@ Needs Python with numpy, scipy and soundfile.
 `XTC_guia.flac` (7 min 13 s) is a spoken track in European Portuguese. It gives you two level checks, then tells you where to put the microphone for each sweep. Play it in the car and record all of it in one go, without pausing: mono WAV, 48 kHz, no processing.
 
 ```
-python3 xtc.py split recording.wav              L1.wav R1.wav L2.wav R2.wav
-python3 xtc.py filters L1.wav R1.wav L2.wav R2.wav --angles 21 48
-python3 xtc.py export "My car"                  XTC_filtro.json
+python3 xtc.py all recording.wav "My car" --pos 45 38 62 45 98 62     XTC_filtro.json
 ```
+
 
 ### Without the guide
 `python3 xtc.py sweep` writes `XTC_sweep.wav` (36 s: left, right, left, right). Record the whole file four times, as L1, R1, L2 and R2, then run `filters` and `export`.
 
 ### Either way
-`--angles` is the direction of the left and right speaker, in degrees from straight ahead, seen from the driver's head. Use one measurement microphone at the ear canal entrance, sitting in the driving position: left ear, right ear, and both again. The second pair only checks the result. Play the sweeps through the same path you will listen through, and do not touch the volume or the microphone gain once the levels are set.
+`--pos` is the distance in cm from the middle of the head to each midrange speaker: forward, sideways, down, first the left one, then the right one. Use one measurement microphone at the ear canal entrance, sitting in the driving position: left ear, right ear, and both again. The second pair only checks the result. Play the sweeps through the same path you will listen through, and do not touch the volume or the microphone gain once the levels are set.
 
 A filter is valid only for the system, tuning, volume, seat position and roughly the cabin temperature it was measured with.
 

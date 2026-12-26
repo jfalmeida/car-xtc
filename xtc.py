@@ -116,11 +116,17 @@ def align(H,say=True):
     C[:,0,0]=g[0]*np.exp(-J*max(d,0)); C[:,1,1]=g[1]*np.exp(-J*max(-d,0))
     if say: print(f'  left speaker {"earlier" if d>0 else "later"} by {abs(d)*1e3:.2f} ms and {"louder" if g[0]<g[1] else "quieter"} by {abs(20*np.log10(g[0]/g[1])):.1f} dB')
     return A,C
+def csmooth(X,o):
+    q=np.geomspace(20,24000,480); c=np.r_[0,np.cumsum(X)]; ix=lambda v:np.clip(np.searchsorted(f,v),1,len(f)); a,b=ix(q*2**(-o/2)),ix(q*2**(o/2)); b=np.minimum(np.maximum(b,a+1),len(f)); a=np.minimum(a,b-1); y=(c[b]-c[a])/(b-a)
+    return np.interp(f,q,y.real)+1j*np.interp(f,q,y.imag)
 def target(P,deg):
     """what each ear should get, scaled and timed to fit the aligned car response P"""
     T=EYE.copy() if deg is None else np.stack([sphere(-deg),sphere(deg)],2)
     T=T*np.sqrt(smooth((np.abs(P)**2).sum((1,2)))/smooth((np.abs(T)**2).sum((1,2))))[:,None,None]
-    k=(f>300)&(f<1600); X=((P*T.conj()).sum((1,2)))[k]; X/=np.abs(X)**.5+1e-30; t=np.arange(-.002,.02,5e-6); return T*np.exp(-J*t[np.argmax((np.exp(np.outer(t,J[k]))@X).real)])[:,None,None]
+    k=(f>300)&(f<1600); X=((P*T.conj()).sum((1,2)))[k]; X/=np.abs(X)**.5+1e-30; t=np.arange(-.002,.02,5e-6); T=T*np.exp(-J*t[np.argmax((np.exp(np.outer(t,J[k]))@X).real)])[:,None,None]
+    # follow the slow phase of the car itself (crossovers, bass arriving later): changing it is not needed, costs gain and
+    # leaves a hole and a jump in time where the filter band starts
+    Z=(P*T.conj()).sum((1,2)); Z=csmooth(Z/(np.abs(Z)**.5+1e-12),2.); ph=np.unwrap(np.angle(Z)); ph-=2*np.pi*np.round(ph[int(np.argmin(abs(f-1000)))]/2/np.pi); return T*np.exp(1j*ph)[:,None,None]
 def design(A,C0,deg,beta=.05,lo=None,cap=None):
     """min |AC-T|^2 + b|C-C0|^2 between LO and HI, with b raised where the filter gain would pass GMAX"""
     P=A@C0; T=target(P,deg); lf=np.log2(np.maximum(f,1)); l=np.log2(1.3); w=.5-.5*np.cos(np.pi*np.clip((lf-np.log2((lo or LO)/1.3))/l,0,1)*np.clip((np.log2(HI*1.3)-lf)/l,0,1)); K=np.nonzero(w)[0]
@@ -133,10 +139,10 @@ def tone(A,C0,C):
     """one EQ, the same for both channels, so it cannot move the image: music (centre plus sides) keeps at the ears
     the 1/3-octave level it has with alignment only. Boost at most 3 dB, cut at most 6 dB"""
     M=np.array([[1,.5],[.5,1]]); p=lambda X:smooth(np.einsum('fij,jk,fik->f',X,M,X.conj()).real,1/3); g=np.clip(np.sqrt(p(A@C0)/p(A@C)),.5,2**.5)
-    w=np.clip(np.log2(np.maximum(f,1)/200)/np.log2(1.5),0,1)*np.clip(np.log2(5000/np.maximum(f,1))/np.log2(1.3),0,1); return C*(g**w)[:,None,None]
+    w=np.clip(np.log2(np.maximum(f,1)/110)/np.log2(1.5),0,1)*np.clip(np.log2(5000/np.maximum(f,1))/np.log2(1.3),0,1); return C*(g**w)[:,None,None]
 def voice(H,C,o=1/6):
     """finer common EQ: evens out the ripple that reflections leave on a centred voice. Boost at most 3 dB, cut at most 6"""
-    p=lambda o:smooth((np.abs((H@C).sum(2))**2).mean(1),o); g=np.sqrt(np.clip(p(1.)/p(o),.25,2.)); w=np.clip(np.log2(np.maximum(f,1)/200)/np.log2(1.5),0,1)*np.clip(np.log2(5000/np.maximum(f,1))/np.log2(1.3),0,1); return C*(g**w)[:,None,None]
+    p=lambda o:smooth((np.abs((H@C).sum(2))**2).mean(1),o); g=np.sqrt(np.clip(p(1.)/p(o),.25,2.)); w=np.clip(np.log2(np.maximum(f,1)/110)/np.log2(1.5),0,1)*np.clip(np.log2(5000/np.maximum(f,1))/np.log2(1.3),0,1); return C*(g**w)[:,None,None]
 def fit(A,C,deg):
     """how close the ears get to the target, in dB per band (0 = as wrong as silence)"""
     P=A@C; T=target(P,deg); return [-10*np.log10((np.abs(P-T)[k]**2).sum()/(np.abs(T)[k]**2).sum()) for k in ((f>=a)&(f<b) for a,b in ((150,300),(300,700),(700,1500),(1500,3000)))]

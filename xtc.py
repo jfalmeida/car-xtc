@@ -120,7 +120,12 @@ def design(A,C0,deg,beta=.05):
     for b in np.geomspace(beta,100,45):
         S=np.linalg.solve(G+(b*m)[:,None,None]*np.eye(2),R); D[todo]=S[todo]; todo&=np.linalg.norm(C0[K]+D,2,axis=(1,2))>lim
         if not todo.any(): break
-    C=C0.copy(); C[K]+=w[K][:,None,None]*D; return C
+    C=C0.copy(); C[K]+=w[K][:,None,None]*D; return tone(A,C0,C)
+def tone(A,C0,C):
+    """one EQ, the same for both channels, so it cannot move the image: music (centre plus sides) keeps at the ears
+    the 1/3-octave level it has with alignment only. Boost at most 3 dB, cut at most 6 dB"""
+    M=np.array([[1,.5],[.5,1]]); p=lambda X:smooth(np.einsum('fij,jk,fik->f',X,M,X.conj()).real,1/3); g=np.clip(np.sqrt(p(A@C0)/p(A@C)),.5,2**.5)
+    w=np.clip(np.log2(np.maximum(f,1)/200)/np.log2(1.5),0,1)*np.clip(np.log2(5000/np.maximum(f,1))/np.log2(1.3),0,1); return C*(g**w)[:,None,None]
 def fit(A,C,deg):
     """how close the ears get to the target, in dB per band (0 = as wrong as silence)"""
     P=A@C; T=target(P,deg); return [-10*np.log10((np.abs(P-T)[k]**2).sum()/(np.abs(T)[k]**2).sum()) for k in ((f>=a)&(f<b) for a,b in ((300,700),(700,1500),(1500,3000)))]

@@ -15,12 +15,22 @@ Measured crosstalk cancellation (XTC) for a car, tested on YouTube before buying
 ## Making a filter
 Needs Python with numpy, scipy and soundfile.
 
+### Guided recording (one take)
+`XTC_guia.flac` (7 min 13 s) is a spoken track in European Portuguese. It gives you two level checks, then tells you where to put the microphone for each sweep. Play it in the car and record all of it in one go, without pausing: mono WAV, 48 kHz, no processing.
+
 ```
-python3 xtc.py sweep                            XTC_sweep.wav: 36 s, left, right, left, right
+python3 xtc.py split recording.wav              L1.wav R1.wav L2.wav R2.wav
 python3 xtc.py filters L1.wav R1.wav L2.wav R2.wav
 python3 xtc.py export "My car"                  XTC_filtro.json
 ```
 
-Record the whole sweep file four times with one measurement microphone at the ear canal entrance, sitting in the driving position: left ear, right ear, and both again. The second pair only checks the result. Play the sweep through the same path you will listen through, and do not touch the volume or the microphone gain.
+### Without the guide
+`python3 xtc.py sweep` writes `XTC_sweep.wav` (36 s: left, right, left, right). Record the whole file four times, as L1, R1, L2 and R2, then run `filters` and `export`.
+
+### Either way
+Use one measurement microphone at the ear canal entrance, sitting in the driving position: left ear, right ear, and both again. The second pair only checks the result. Play the sweeps through the same path you will listen through, and do not touch the volume or the microphone gain once the levels are set.
 
 A filter is valid only for the system, tuning, volume and seat position it was measured with.
+
+## Credits
+The voice in `XTC_guia.flac` is synthetic: Piper, pt_PT "tugão" (medium), trained on a CC0 dataset.

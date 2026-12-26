@@ -43,5 +43,8 @@ A filter is valid only for the system, tuning, volume, seat position and roughly
 ## Credits
 The voice in `XTC_guia.flac` is synthetic: Piper, pt_PT "tugão" (medium), trained on a CC0 dataset.
 
+## Flat modes
+`xtc_plano.py` takes the same `filters` and `export` commands as `xtc.py` and adds two modes, Plano 30° and Plano sep. Their filters keep the loudspeaker signal nearly flat and cancel mostly through phase. The idea comes from the BACCH work (US patent 9,167,344), so keep this part private.
+
 ## Lab
 `lab/` holds the simulator and the experiments behind these choices, each with its `result.md`. All of it is simulation, with paths from the original workspace (`/home/claude/lab`).

@@ -151,25 +151,37 @@ def trim(c):
     w[d-PRE:d]=.5-.5*np.cos(np.pi*np.minimum(2*np.arange(PRE)/PRE,1)); w[d:d+POST]=.5+.5*np.cos(np.pi*np.maximum(2*np.arange(POST)/POST-1,0))
     return c*w[:,None,None]
 GUIDE=[1571123,3603010,7547301,11186627,14982459,18762130]  # sweep_file() starts in XTC_guia.flac: 2 level checks, L1 R1 L2 R2
-def split(path):
-    x=load(path); y=x[:,np.argmax((x**2).sum(0))]; h=deconv(y); B=480
-    e=np.log(np.add.reduceat(h**2,np.arange(0,len(h),B))+1e-12); e=np.maximum(e,np.r_[e[1:],e[-1]])
-    slot=lambda g:[int(round((g/FS+k*P)*FS/B)) for k in range(4)]
-    def best(ps,lo,hi):
-        s=[sum(e[q+p] if 0<=q+p<len(e) else -28 for p in ps) for q in range(lo,hi)]; return lo+int(np.argmax(s))
-    t=best([p for g in GUIDE for p in slot(g)],-GUIDE[2]//B,max(1,len(e)-GUIDE[-1]//B))
-    for g,n in zip(GUIDE[2:],('L1','R1','L2','R2')):
-        q=best(slot(g),t-300,t+300)*B+g; a,b=q-FS//2,q+int(37.5*FS)
-        if a<0 or q+int(36*FS)>len(y): print(f'  {n}: MISSING, recording started late or stopped early'); continue
-        c=y[a:b]; pk=20*np.log10(np.abs(c).max()); print(f'  {n}: starts at {q/FS:.1f} s, peak {pk:.0f} dBFS, offset {(q-g)/FS-t*B/FS:+.2f} s')
-        if abs((q-g)/FS-t*B/FS)>.5: print('  WARNING: the track was paused or dropped out before this point')
-        sf.write(n+'.wav',c,FS,subtype='FLOAT')
+SHORT=[480000,1824000]                                            # sweep starts in XTC_curta.flac: left ear, right ear
+def timing(short):
+    """the short track uses 3 s sweeps every 4 s; the long one 6 s every 8 s"""
+    global T,P,LEAD
+    T,P,LEAD=(3.,4.,1.) if short else (6.,8.,3.)
+def locate(y,G,use):
+    h=deconv(y); B=480; e=np.log(np.add.reduceat(h**2,np.arange(0,len(h),B))+1e-12); e=np.maximum(e,np.r_[e[1:],e[-1]]); lo=np.median(e)
+    slot=lambda g:[int(round((g/FS+LEAD+k*P)*FS/B)) for k in range(4)]
+    def best(ps,a,b):
+        s=[sum(e[q+p] if 0<=q+p<len(e) else lo for p in ps) for q in range(a,b)]; i=int(np.argmax(s)); return a+i,s[i]/len(ps)-lo
+    t,sc=best([p for g in G for p in slot(g)],-G[use[0]]//B-200,max(1,len(e)-G[-1]//B)); return t*B,sc,[best(slot(g),t-300,t+300)[0]*B+g for g in (G[i] for i in use)]
+def split(paths):
+    """one recording of the long track, or one or two of the short one. Writes L1 R1 (L2 R2) and returns their names"""
+    out=[]
+    for x in paths:
+        x=load(x); y=x[:,np.argmax((x**2).sum(0))]; R={}
+        for short,G,use in ((True,SHORT,[0,1]),(False,GUIDE,[2,3,4,5])): timing(short); R[short]=(locate(y,G,use),G,use)
+        short=R[True][0][1]>R[False][0][1]; timing(short); (t,_,Q),G,use=R[short]; print('  '+('short' if short else 'long')+' track'); L=int((LEAD+4*P)*FS)
+        for g,q,n in zip((G[i] for i in use),Q,('L1','R1','L2','R2') if not short else (('L1','R1') if not out else ('L2','R2'))):
+            a=max(q-FS//2,0); 
+            if q+LEAD*FS<0 or q+L-FS//2>len(y): print(f'  {n}: MISSING, recording started late or stopped early'); continue
+            c=y[a:q+L+FS]; print(f'  {n}: starts at {q/FS:.1f} s, peak {20*np.log10(np.abs(c).max()):.0f} dBFS, offset {(q-g-t)/FS:+.2f} s')
+            if abs(q-g-t)>FS/2: print('  WARNING: the track was paused or dropped out before this point')
+            sf.write(n+'.wav',c,FS,subtype='FLOAT'); out.append(n+'.wav')
+    return out
 def preecho(H,C):
     """energy more than 5 ms before the main arrival of a centred voice, 300-3500 Hz, against the total"""
     w=np.clip(np.log2(np.maximum(f,1)/300)*3,0,1)*np.clip(np.log2(3500/np.maximum(f,1))*3,0,1)
     e=(np.fft.irfft((H@C).sum(2)*w[:,None]*np.exp(-J*.05)[:,None],N,axis=0)**2).sum(1); k=int(np.argmax(np.convolve(e,np.ones(48),'same'))); return 10*np.log10(e[max(0,k-1920):k-240].sum()/e.sum()+1e-9)
 def filters(a):
-    print('Recordings'); I=[measure(p) for p in a]; C0=align(matrix_fdw(I[0],I[1]))[1]; F={ALIGN:C0}; full=matrix(I[0],I[1],.08)
+    timing(sf.info(a[0]).duration<25); print('Recordings'); I=[measure(p) for p in a]; C0=align(matrix_fdw(I[0],I[1]))[1]; F={ALIGN:C0}; full=matrix(I[0],I[1],.08)
     print(f'  speaker angles used: {ANGLES[0]:.0f} and {ANGLES[1]:.0f} deg'); out={'H':np.stack([window(I[0],.06),window(I[1],.06)])}
     def one(k,J2):
         d,w,b=VIRT[k]; A,c=align(matrix_fdw(J2[0],J2[1],*w),False); C=design(A,c,d,b,LOW.get(k),CAP.get(k)); return voice(A,C) if k in VOICE else C
@@ -220,10 +232,10 @@ if __name__=='__main__':
         i=c.index('--pos'); p=np.abs(np.array(list(map(float,c[i+1:i+7]))).reshape(2,3)); ANGLES[:]=np.degrees(np.arcsin(p[:,1]/np.linalg.norm(p,axis=1))); del c[i:i+7]
     if '--angles' in c: i=c.index('--angles'); ANGLES[:]=map(float,c[i+1:i+3]); del c[i:i+3]
     if c[0]=='sweep': sf.write('XTC_sweep.wav',sweep_file(),FS,subtype='PCM_24')
-    elif c[0]=='split' and len(c)==2: split(c[1])
+    elif c[0]=='split' and len(c)>1: split(c[1:])
     elif c[0]=='filters' and len(c) in (3,5): filters(c[1:])
     elif c[0]=='apply' and len(c)>1: apply(c[1:])
-    elif c[0]=='all' and len(c)>1: split(c[1]); filters(['L1.wav','R1.wav','L2.wav','R2.wav']); export(' '.join(c[2:]) or 'Carro')
+    elif c[0]=='all' and len(c)>1: w=[q for q in c[1:] if os.path.isfile(q)]; filters(split(w)); export(' '.join(q for q in c[1:] if q not in w) or 'Carro')
     elif c[0]=='export': export(' '.join(c[1:]) or 'Tesla')
     elif c[0]=='testfile': testfile()
     else: print(__doc__)

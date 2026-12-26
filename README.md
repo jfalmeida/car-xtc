@@ -37,6 +37,8 @@ python3 xtc.py all recording.wav "My car" --pos 45 38 62 45 98 62     XTC_filtro
 ```
 
 
+`XTC_curta.flac` (57 s) does the same without the level checks: ten seconds, left ear, ten seconds, right ear. Play it twice for a second take: `python3 xtc.py all first.wav second.wav "My car" --pos ...`
+
 ### Without the guide
 `python3 xtc.py sweep` writes `XTC_sweep.wav` (36 s: left, right, left, right). Record the whole file four times, as L1, R1, L2 and R2, then run `filters` and `export`.
 

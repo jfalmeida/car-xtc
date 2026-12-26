@@ -13,7 +13,7 @@ Measured crosstalk cancellation (XTC) for a car, tested on YouTube before buying
 - **Largo 45°:** the same at ±45°.
 - **Separado:** full crosstalk cancellation, like headphones.
 
-It has a blind mode, and two sliders to centre the voice by ear. It works on Firefox for Android and on a computer; a laptop copes better with the long filters. The panel is in Portuguese.
+It has a blind mode and two sliders to centre the voice by ear. An optional centre slider (off by default) lowers what both channels share, for more space and a more distant voice. Test noise on one channel checks a filter by ear: with Separado it should sit beside your head, with Sala 30° about 30° to that side, with Original at the speaker. It works on Firefox for Android and on a computer; a laptop copes better with the long filters. The panel is in Portuguese.
 
 1. In Firefox, install the Violentmonkey add-on.
 2. Open [this link](https://raw.githubusercontent.com/jfalmeida/car-xtc/main/xtc-youtube.user.js) in Firefox and confirm the install.

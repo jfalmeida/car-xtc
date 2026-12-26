@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         XTC for YouTube
 // @namespace    xtc-car-test
-// @version      2.1
+// @version      2.2
 // @description  Applies measured crosstalk-cancellation filters to YouTube, with instant and blind A/B/C
 // @match        https://www.youtube.com/*
 // @match        https://m.youtube.com/*
@@ -15,7 +15,8 @@
 (() => {
   'use strict';
   let filter = null, ctx = null, graph = null, mode = 0, blind = null, open = true, clipAt = 0, late = 0, ref = null, calm = 0;
-  const trimBy = Object.assign({ t: 0, g: 0 }, GM_getValue('trim', {}));   // fine tuning by ear: t samples, g dB, right side against left
+  const trimBy = Object.assign({ t: 0, g: 0, c: 0 }, GM_getValue('trim', {}));   // by ear: t samples and g dB, right side against left; c dB, centre
+  let noise = null;                                                               // test noise: { side, stop() }
   const hooked = new WeakMap();
 
   // ---------- filter file ----------
@@ -41,8 +42,11 @@
   let turn = 0;
   function build() {
     if (!ctx) ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'playback' });
+    if (noise) noise.stop();
     if (graph) { graph.input.disconnect(); graph.out.disconnect(); }
     const input = new GainNode(ctx, { channelCount: 2, channelCountMode: 'explicit' }), out = new GainNode(ctx), g = [], n = [];
+    const music = new GainNode(ctx); music.connect(input);
+    const mid = centre(input);
     filter.modes.forEach((f, m) => {
       if (!f.ir) n[m] = new DelayNode(ctx, { maxDelayTime: 1, delayTime: filter.delay / 48000 });
       else {
@@ -52,7 +56,6 @@
       }
       g[m] = new GainNode(ctx, { gain: m === mode ? f.gain : 0 });
       n[m].connect(g[m]);
-      if (m === mode) input.connect(n[m]);
     });
     // Filtered modes pass through the fine tuning; the untouched sound does not.
     const split = new ChannelSplitterNode(ctx, { numberOfOutputs: 2 }), merge = new ChannelMergerNode(ctx, { numberOfInputs: 2 });
@@ -63,10 +66,25 @@
     filter.modes.forEach((f, m) => g[m].connect(f.ir ? split : out)); merge.connect(out);
     const an = new AnalyserNode(ctx, { fftSize: 2048 });
     out.connect(an); out.connect(ctx.destination);
-    graph = { input, out, g, n, an, side }; applyTrim(); turn++; late = 0; ref = null;
+    graph = { input, music, mid, out, g, n, an, side }; feed(mode).connect(n[mode]); applyTrim(); turn++; late = 0; ref = null;
   }
+  // Scales what both channels share (mostly the voice) and leaves their difference alone: L' = aL + bR, R' = bL + aR.
+  function centre(input) {
+    const s = new ChannelSplitterNode(ctx, { numberOfOutputs: 2 }), out = new ChannelMergerNode(ctx, { numberOfInputs: 2 });
+    const own = [], cross = [];
+    input.connect(s);
+    for (const c of [0, 1]) {
+      own[c] = new GainNode(ctx); cross[c] = new GainNode(ctx, { gain: 0 });
+      s.connect(own[c], c).connect(out, 0, c); s.connect(cross[c], c).connect(out, 0, 1 - c);
+    }
+    return { out, own, cross };
+  }
+  const feed = m => filter.modes[m].ir ? graph.mid.out : graph.input;     // the untouched sound skips the centre control
   function applyTrim() {
     if (!graph) return;
+    const v = noise ? 1 : 10 ** (trimBy.c / 20);      // off during the test noise, which must stay on one side
+    graph.mid.own.forEach(p => p.gain.setTargetAtTime((v + 1) / 2, ctx.currentTime, 0.02));
+    graph.mid.cross.forEach(p => p.gain.setTargetAtTime((v - 1) / 2, ctx.currentTime, 0.02));
     // whole samples only, so the delay does not dull the treble; the louder side is lowered, so nothing clips
     [[Math.max(-trimBy.t, 0), Math.max(-trimBy.g, 0)], [Math.max(trimBy.t, 0), Math.max(trimBy.g, 0)]].forEach(([t, g], c) => {
       graph.side[c].d.delayTime.value = t / 48000;
@@ -83,17 +101,17 @@
     if (!graph) build();
     let s = hooked.get(v);
     if (!s) { s = { node: ctx.createMediaElementSource(v), to: null }; hooked.set(v, s); }
-    if (s.to !== graph.input) { s.node.disconnect(); s.node.connect(graph.input); s.to = graph.input; }
+    if (s.to !== graph.music) { s.node.disconnect(); s.node.connect(graph.music); s.to = graph.music; }
     return true;
   }
   function select(m) {
     mode = m;
     if (!filter) return say('Importa primeiro o filtro');
     try {
-      if (!hook()) return say('Abre um vídeo primeiro');
+      if (!hook() && !noise) return say('Abre um vídeo primeiro');
       ctx.resume();
       const G = graph, me = ++turn;
-      G.input.connect(G.n[m]);
+      feed(m).connect(G.n[m]);
       setTimeout(() => {
         if (me !== turn || G !== graph) return;
         const t = ctx.currentTime;
@@ -103,11 +121,33 @@
         }
         setTimeout(() => {
           if (me !== turn || G !== graph) return;
-          for (const k of G.n.keys()) if (k !== m) try { G.input.disconnect(G.n[k]); } catch (e) { /* was not connected */ }
+          for (const k of G.n.keys()) if (k !== m) try { feed(k).disconnect(G.n[k]); } catch (e) { /* was not connected */ }
         }, 300);
       }, WARM * 1000);
-      say(filter.name);
+      say(noise ? hint() : filter.name);
     } catch (e) { say('Erro: ' + e.message); }
+    draw();
+  }
+
+  // ---------- test noise: one channel only, 300-3000 Hz, where the filters work ----------
+  const hint = () => 'Ruído só no canal ' + (noise.side ? 'direito' : 'esquerdo') + '. Separado: deve ouvir-se ao lado da cabeça. Sala 30°: à frente, a uns 30°. Original: no altifalante.';
+  function playNoise(side) {
+    if (!filter) return say('Importa primeiro o filtro');
+    const again = noise && noise.side === side;
+    if (noise) noise.stop();
+    if (again) { say(filter.name); return draw(); }
+    if (!graph) build();
+    ctx.resume();
+    const b = ctx.createBuffer(1, 48000 * 5, 48000), x = b.getChannelData(0);
+    for (let i = 0; i < x.length; i++) x[i] = Math.random() * 2 - 1;
+    const src = new AudioBufferSourceNode(ctx, { buffer: b, loop: true }), to = new ChannelMergerNode(ctx, { numberOfInputs: 2 });
+    const last = [['highpass', 300], ['highpass', 300], ['lowpass', 3000], ['lowpass', 3000]].reduce(
+      (p, [type, frequency]) => p.connect(new BiquadFilterNode(ctx, { type, frequency, Q: 0.7 })), src);
+    last.connect(new GainNode(ctx, { gain: 0.4 })).connect(to, 0, side); to.connect(graph.input);
+    graph.music.gain.value = 0; src.start();
+    const G = graph;
+    noise = { side, stop() { src.stop(); to.disconnect(); G.music.gain.value = 1; noise = null; if (graph === G) applyTrim(); } };
+    applyTrim(); say(hint());
     draw();
   }
 
@@ -116,21 +156,24 @@
   const BTN = 'all:unset;box-sizing:border-box;min-width:44px;height:40px;line-height:40px;padding:0 12px;text-align:center;border-radius:8px;cursor:pointer;font:600 14px/40px sans-serif;color:#fff;background:#3a3f47;';
   const box = el('div', 'position:fixed;left:8px;bottom:72px;z-index:2147483647;background:#15181dee;color:#fff;border-radius:12px;padding:8px;font:13px sans-serif;max-width:calc(100vw - 32px);');
   box.id = 'xtc-panel';
-  const row = el('div', 'display:flex;gap:6px;flex-wrap:wrap;'), row2 = el('div', 'display:flex;gap:6px;margin-top:6px;'), msg = el('div', 'margin:6px 4px 0;color:#c8ced8;');
+  const row = el('div', 'display:flex;gap:6px;flex-wrap:wrap;'), row2 = el('div', 'display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;'), msg = el('div', 'margin:6px 4px 0;color:#c8ced8;');
   const title = el('button', BTN + 'background:#0b6e5f;', '☰'), btnBox = el('div', 'display:contents');
   let btns = [];
-  const bBlind = el('button', BTN), bLoad = el('button', BTN, 'Importar filtro'), file = el('input', 'display:none');
+  const bBlind = el('button', BTN), bLoad = el('button', BTN, 'Importar filtro'), bNoise = ['Ruído esq.', 'Ruído dir.'].map(t => el('button', BTN, t)), file = el('input', 'display:none');
   file.type = 'file';
-  row.append(title, btnBox); row2.append(bBlind, bLoad, file);
+  row.append(title, btnBox); row2.append(bBlind, ...bNoise, bLoad, file);
+  bNoise.forEach((b, i) => { b.onclick = () => { try { playNoise(i); } catch (e) { say('Erro: ' + e.message); } }; });
   // The delay slider moves the voice left (right side later) or right (right side earlier).
   const row3 = el('div', 'margin-top:6px;'), sliders = [
     ['t', 8, 1, 'Voz para a direita ou esquerda (tempo)'], ['g', 4, 0.5, 'Voz para a direita ou esquerda (nível)'],
+    ['c', 6, 0.5, 'Centro: menos dá mais espaço, com vozes mais recuadas'],
   ].map(([k, lim, step, label]) => {
+    const flip = k === 'c' ? 1 : -1, zero = k === 'c' ? 'normal' : 'centro', arrow = v => k === 'c' ? '' : v > 0 ? ' →' : ' ←';
     const l = el('label', 'display:block;margin:4px 4px 0;'), s = el('input', 'display:block;width:100%;height:32px;margin:0;');
-    Object.assign(s, { type: 'range', min: -lim, max: lim, step }); s.value = -trimBy[k];
-    const name = () => { const v = -trimBy[k]; l.firstChild.data = label + ': ' + (v ? Math.abs(v) + (k === 't' ? ' passos' : ' dB') + (v > 0 ? ' →' : ' ←') : 'centro'); };
+    Object.assign(s, { type: 'range', min: -lim, max: k === 'c' ? 0 : lim, step }); s.value = flip * trimBy[k];
+    const name = () => { const v = flip * trimBy[k]; l.firstChild.data = label + ': ' + (v ? (k === 'c' ? v : Math.abs(v)) + (k === 't' ? ' passos' : ' dB') + arrow(v) : zero); };
     l.append('', s); name();
-    s.oninput = () => { trimBy[k] = -Number(s.value) || 0; name(); applyTrim(); GM_setValue('trim', { ...trimBy }); };
+    s.oninput = () => { trimBy[k] = flip * Number(s.value) || 0; name(); applyTrim(); GM_setValue('trim', { ...trimBy }); };
     s.ondblclick = () => { s.value = 0; s.oninput(); };
     row3.append(l); return s;
   });
@@ -148,6 +191,7 @@
       b.style.background = on ? '#e8eaed' : '#3a3f47'; b.style.color = on ? '#111' : '#fff';
       b.setAttribute('aria-pressed', on); b.style.display = open ? '' : 'none';
     });
+    bNoise.forEach((b, i) => { const on = !!noise && noise.side === i; b.style.background = on ? '#e8eaed' : '#3a3f47'; b.style.color = on ? '#111' : '#fff'; b.setAttribute('aria-pressed', on); });
     bBlind.textContent = blind ? 'Revelar' : 'Modo cego';
     row2.style.display = open ? 'flex' : 'none'; row3.style.display = open ? '' : 'none'; msg.style.display = open ? '' : 'none';
   }
@@ -181,7 +225,7 @@
     if (ref === null || lag < ref) ref = lag;
     else if (lag - ref > 0.03) { if (++calm >= 2) { late++; ref = lag; calm = 0; } return; }
     calm = 0;
-    if (late) say(filter.name + ' · saltos: ' + late);
+    if (late && !noise) say(filter.name + ' · saltos: ' + late);
   }
   setInterval(() => {
     if (!box.isConnected && document.body) document.body.append(box);

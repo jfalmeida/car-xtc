@@ -31,7 +31,7 @@ LOW={'Sala longa':150,'Sala máxima':150}   # lower band edge in Hz where it dif
 def ess():
     t=np.arange(int(T*FS))/FS; k=np.log(F2/F1)
     s=np.sin(2*np.pi*F1*T/k*(np.exp(t*k/T)-1))
-    a=int(.05*FS); b=int(.01*FS)
+    a=int((.1 if F1<100 else .05)*FS); b=int(.01*FS)
     s[:a]*=.5-.5*np.cos(np.pi*np.arange(a)/a); s[-b:]*=.5+.5*np.cos(np.pi*np.arange(b)/b)
     return s
 def sweep_file():
@@ -152,10 +152,11 @@ def trim(c):
     return c*w[:,None,None]
 GUIDE=[1571123,3603010,7547301,11186627,14982459,18762130]  # sweep_file() starts in XTC_guia.flac: 2 level checks, L1 R1 L2 R2
 SHORT=[480000,1824000]                                            # sweep starts in XTC_curta.flac: left ear, right ear
-def timing(short):
-    """the short track uses 3 s sweeps every 4 s; the long one 6 s every 8 s"""
-    global T,P,LEAD
-    T,P,LEAD=(3.,4.,1.) if short else (6.,8.,3.)
+BASS=[480000,2016000]                                             # the same in XTC_graves.flac
+def timing(track):
+    """'long' (or False): 6 s sweeps every 8 s. 'short' (or True): 3 s every 4 s. 'bass': 4 s every 5 s, from 40 Hz instead of 100"""
+    global T,P,LEAD,F1
+    T,P,LEAD,F1={'long':(6.,8.,3.,100.),'short':(3.,4.,1.,100.),'bass':(4.,5.,1.,40.)}[{True:'short',False:'long'}.get(track,track)]
 def locate(y,G,use):
     h=deconv(y); B=480; e=np.log(np.add.reduceat(h**2,np.arange(0,len(h),B))+1e-12); e=np.maximum(e,np.r_[e[1:],e[-1]]); lo=np.median(e)
     slot=lambda g:[int(round((g/FS+LEAD+k*P)*FS/B)) for k in range(4)]
@@ -167,8 +168,8 @@ def split(paths):
     out=[]
     for x in paths:
         x=load(x); y=x[:,np.argmax((x**2).sum(0))]; R={}
-        for short,G,use in ((True,SHORT,[0,1]),(False,GUIDE,[2,3,4,5])): timing(short); R[short]=(locate(y,G,use),G,use)
-        short=R[True][0][1]>R[False][0][1]; timing(short); (t,_,Q),G,use=R[short]; print('  '+('short' if short else 'long')+' track'); L=int((LEAD+4*P)*FS)
+        for k,G,use in (('short',SHORT,[0,1]),('bass',BASS,[0,1]),('long',GUIDE,[2,3,4,5])): timing(k); R[k]=(locate(y,G,use),G,use)
+        k=max(R,key=lambda k:R[k][0][1]); short=k!='long'; timing(k); (t,_,Q),G,use=R[k]; print(f'  {k} track'); L=int((LEAD+4*P)*FS)
         for g,q,n in zip((G[i] for i in use),Q,('L1','R1','L2','R2') if not short else (('L1','R1') if not out else ('L2','R2'))):
             a=max(q-FS//2,0); 
             if q+LEAD*FS<0 or q+L-FS//2>len(y): print(f'  {n}: MISSING, recording started late or stopped early'); continue
@@ -181,7 +182,7 @@ def preecho(H,C):
     w=np.clip(np.log2(np.maximum(f,1)/300)*3,0,1)*np.clip(np.log2(3500/np.maximum(f,1))*3,0,1)
     e=(np.fft.irfft((H@C).sum(2)*w[:,None]*np.exp(-J*.05)[:,None],N,axis=0)**2).sum(1); k=int(np.argmax(np.convolve(e,np.ones(48),'same'))); return 10*np.log10(e[max(0,k-1920):k-240].sum()/e.sum()+1e-9)
 def filters(a):
-    timing(sf.info(a[0]).duration<25); print('Recordings'); I=[measure(p) for p in a]; C0=align(matrix_fdw(I[0],I[1]))[1]; F={ALIGN:C0}; full=matrix(I[0],I[1],.08)
+    d=sf.info(a[0]).duration; timing('short' if d<20 else 'bass' if d<27 else 'long'); print('Recordings'); I=[measure(p) for p in a]; C0=align(matrix_fdw(I[0],I[1]))[1]; F={ALIGN:C0}; full=matrix(I[0],I[1],.08)
     print(f'  speaker angles used: {ANGLES[0]:.0f} and {ANGLES[1]:.0f} deg'); out={'H':np.stack([window(I[0],.06),window(I[1],.06)])}
     def one(k,J2):
         d,w,b=VIRT[k]; A,c=align(matrix_fdw(J2[0],J2[1],*w),False); C=design(A,c,d,b,LOW.get(k),CAP.get(k)); return voice(A,C) if k in VOICE else C

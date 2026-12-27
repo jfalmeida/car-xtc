@@ -59,3 +59,5 @@ The voice in `XTC_guia.flac` is synthetic: Piper, pt_PT "tugão" (medium), train
 `lab/` holds the simulator and the experiments behind these choices, each with its `result.md`. All of it is simulation, with paths from the original workspace (`/home/claude/lab`).
 
 What the kept BMW filter does, step by step (in Portuguese): [FILTRO_NATURAL.md](FILTRO_NATURAL.md).
+
+Ideas not tried in a car yet (in Portuguese): [IDEIAS.md](IDEIAS.md).

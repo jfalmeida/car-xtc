@@ -1,6 +1,6 @@
 # BMW 220d scripts, 27 December 2026
 
-Working scripts behind the listening files, kept as they ran (paths point at the workspace, `/home/claude/xtc`). The recordings and the filters are not here: they belong to one car.
+Working scripts behind the listening files, kept as they ran (paths point at the workspace, `/home/claude/xtc`). The recordings are not here. The filters that came out are in `XTC_BMW2_referencia.json` at the top of the repository (modes 4 and 5 are the ones kept); they only fit that car, from the driver's seat.
 
 Needs `irs.npy` and `L1.wav R1.wav L2.wav R2.wav` from `xtc.py split`, in the same folder.
 

@@ -4,6 +4,8 @@
   python3 xtc.py split recording.wav                    -> L1 R1 L2 R2.wav, from one recording of XTC_guia.flac
   python3 xtc.py all recording.wav [name] --pos ...     -> split, filters and export in one go
   python3 xtc.py filters L1.wav R1.wav [L2.wav R2.wav]  -> filters.npz + report
+  python3 xtc.py filters CL.wav CR.wav EL.wav ER.wav DL.wav DR.wav L2.wav R2.wav   head in the middle, SHIFT to the left, to the right,
+                                                        and in the middle again: one filter from the first three, checked with the last
   python3 xtc.py apply song.flac [...]                  -> blind A, B, C... files + key.txt
   python3 xtc.py export [name]                          -> XTC_filtro.json for xtc-youtube.user.js
   python3 xtc.py testfile                               -> XTC_teste.json: left only, right only
@@ -119,44 +121,50 @@ def align(H,say=True):
 def csmooth(X,o):
     q=np.geomspace(20,24000,480); c=np.r_[0,np.cumsum(X)]; ix=lambda v:np.clip(np.searchsorted(f,v),1,len(f)); a,b=ix(q*2**(-o/2)),ix(q*2**(o/2)); b=np.minimum(np.maximum(b,a+1),len(f)); a=np.minimum(a,b-1); y=(c[b]-c[a])/(b-a)
     return np.interp(f,q,y.real)+1j*np.interp(f,q,y.imag)
-def target(P,deg):
-    """what each ear should get, scaled and timed to fit the aligned car response P"""
+def target(P,deg,x=0.):
+    """what each ear should get, scaled and timed to fit the aligned car response P. x: head moved to the right, metres; the ideal pair stays where it was"""
     T=EYE.copy() if deg is None else np.stack([sphere(-deg),sphere(deg)],2)
+    if x and deg is not None: T=T*np.exp(-J[:,None]*np.array([1,-1])*x*np.sin(np.radians(deg))/343)[:,None,:]
     T=T*np.sqrt(smooth((np.abs(P)**2).sum((1,2)))/smooth((np.abs(T)**2).sum((1,2))))[:,None,None]
     k=(f>300)&(f<1600); X=((P*T.conj()).sum((1,2)))[k]; X/=np.abs(X)**.5+1e-30; t=np.arange(-.002,.02,5e-6); T=T*np.exp(-J*t[np.argmax((np.exp(np.outer(t,J[k]))@X).real)])[:,None,None]
     # follow the slow phase of the car itself (crossovers, bass arriving later): changing it is not needed, costs gain and
     # leaves a hole and a jump in time where the filter band starts
     Z=(P*T.conj()).sum((1,2)); Z=csmooth(Z/(np.abs(Z)**.5+1e-12),2.); ph=np.unwrap(np.angle(Z)); ph-=2*np.pi*np.round(ph[int(np.argmin(abs(f-1000)))]/2/np.pi); return T*np.exp(1j*ph)[:,None,None]
-def design(A,C0,deg,beta=.05,lo=None,cap=None):
-    """min |AC-T|^2 + b|C-C0|^2 between LO and HI, with b raised where the filter gain would pass GMAX"""
-    P=A@C0; T=target(P,deg); lf=np.log2(np.maximum(f,1)); l=np.log2(1.3); w=.5-.5*np.cos(np.pi*np.clip((lf-np.log2((lo or LO)/1.3))/l,0,1)*np.clip((np.log2(HI*1.3)-lf)/l,0,1)); K=np.nonzero(w)[0]
-    h=A[K]; hh=h.conj().transpose(0,2,1); G=hh@h; R=hh@(T-P)[K]; m=smooth((np.abs(A)**2).sum((1,2)))[K]; lim=10**((cap or GMAX)/20)*np.abs(C0).max(); D=np.zeros_like(h); todo=np.ones(len(K),bool)
+def design(As,C0,deg,beta=.05,lo=None,cap=None,xs=None):
+    """min sum over head positions of |AC-T|^2, + b|C-C0|^2, between LO and HI, with b raised where the filter gain would pass GMAX. As: one car response or a list"""
+    As=As if isinstance(As,list) else [As]; xs=xs or [0.]*len(As)
+    lf=np.log2(np.maximum(f,1)); l=np.log2(1.3); w=.5-.5*np.cos(np.pi*np.clip((lf-np.log2((lo or LO)/1.3))/l,0,1)*np.clip((np.log2(HI*1.3)-lf)/l,0,1)); K=np.nonzero(w)[0]; G=R=m=0.
+    for A,x in zip(As,xs):
+        P=A@C0; T=target(P,deg,x); h=A[K]; hh=h.conj().transpose(0,2,1); G=G+hh@h/len(As); R=R+hh@(T-P)[K]/len(As); m=m+smooth((np.abs(A)**2).sum((1,2)))[K]/len(As)
+    lim=10**((cap or GMAX)/20)*np.abs(C0).max(); D=np.zeros_like(h); todo=np.ones(len(K),bool)
     for b in np.geomspace(beta,100,45):
         S=np.linalg.solve(G+(b*m)[:,None,None]*np.eye(2),R); D[todo]=S[todo]; todo&=np.linalg.norm(C0[K]+D,2,axis=(1,2))>lim
         if not todo.any(): break
-    C=C0.copy(); C[K]+=w[K][:,None,None]*D; return tone(A,C0,C)
-def tone(A,C0,C):
+    C=C0.copy(); C[K]+=w[K][:,None,None]*D; return tone(As,C0,C)
+def tone(As,C0,C):
     """one EQ, the same for both channels, so it cannot move the image: music (centre plus sides) keeps at the ears
     the 1/3-octave level it has with alignment only. Boost at most 3 dB, cut at most 6 dB"""
-    M=np.array([[1,.5],[.5,1]]); p=lambda X:smooth(np.einsum('fij,jk,fik->f',X,M,X.conj()).real,1/3); g=np.clip(np.sqrt(p(A@C0)/p(A@C)),.5,2**.5)
+    M=np.array([[1,.5],[.5,1]]); p=lambda c:smooth(sum(np.einsum('fij,jk,fik->f',A@c,M,(A@c).conj()).real for A in As),1/3); g=np.clip(np.sqrt(p(C0)/p(C)),.5,2**.5)
     w=np.clip(np.log2(np.maximum(f,1)/110)/np.log2(1.5),0,1)*np.clip(np.log2(5000/np.maximum(f,1))/np.log2(1.3),0,1); return C*(g**w)[:,None,None]
-def voice(H,C,o=1/6):
+def voice(As,C,o=1/6):
     """finer common EQ: evens out the ripple that reflections leave on a centred voice. Boost at most 3 dB, cut at most 6"""
-    p=lambda o:smooth((np.abs((H@C).sum(2))**2).mean(1),o); g=np.sqrt(np.clip(p(1.)/p(o),.25,2.)); w=np.clip(np.log2(np.maximum(f,1)/110)/np.log2(1.5),0,1)*np.clip(np.log2(5000/np.maximum(f,1))/np.log2(1.3),0,1); return C*(g**w)[:,None,None]
-def fit(A,C,deg):
+    As=As if isinstance(As,list) else [As]; p=lambda o:smooth(sum((np.abs((H@C).sum(2))**2).mean(1) for H in As),o); g=np.sqrt(np.clip(p(1.)/p(o),.25,2.)); w=np.clip(np.log2(np.maximum(f,1)/110)/np.log2(1.5),0,1)*np.clip(np.log2(5000/np.maximum(f,1))/np.log2(1.3),0,1); return C*(g**w)[:,None,None]
+def fit(A,C,deg,x=0.):
     """how close the ears get to the target, in dB per band (0 = as wrong as silence)"""
-    P=A@C; T=target(P,deg); return [-10*np.log10((np.abs(P-T)[k]**2).sum()/(np.abs(T)[k]**2).sum()) for k in ((f>=a)&(f<b) for a,b in ((150,300),(300,700),(700,1500),(1500,3000)))]
+    P=A@C; T=target(P,deg,x); return [-10*np.log10((np.abs(P-T)[k]**2).sum()/(np.abs(T)[k]**2).sum()) for k in ((f>=a)&(f<b) for a,b in ((150,300),(300,700),(700,1500),(1500,3000)))]
 def trim(c):
     d=N//4; w=np.zeros(N)
     w[d-PRE:d]=.5-.5*np.cos(np.pi*np.minimum(2*np.arange(PRE)/PRE,1)); w[d:d+POST]=.5+.5*np.cos(np.pi*np.maximum(2*np.arange(POST)/POST-1,0))
     return c*w[:,None,None]
+POSITIONS=[431999,2243116,3635115,5411115,6803114,8579114,9971114,11747114,13139113]  # in XTC_posicoes.flac: level check, then both ears: middle, left, right, middle
+SHIFT=.02                                # metres the head moves to each side in XTC_posicoes.flac
 GUIDE=[1571123,3603010,7547301,11186627,14982459,18762130]  # sweep_file() starts in XTC_guia.flac: 2 level checks, L1 R1 L2 R2
 SHORT=[480000,1824000]                                            # sweep starts in XTC_curta.flac: left ear, right ear
 BASS=[480000,2016000]                                             # the same in XTC_graves.flac
 def timing(track):
-    """'long' (or False): 6 s sweeps every 8 s. 'short' (or True): 3 s every 4 s. 'bass': 4 s every 5 s, from 40 Hz instead of 100"""
+    """'long' (or False): 6 s sweeps every 8 s. 'short' (or True) and 'positions': 3 s every 4 s. 'bass': 4 s every 5 s, from 40 Hz instead of 100"""
     global T,P,LEAD,F1
-    T,P,LEAD,F1={'long':(6.,8.,3.,100.),'short':(3.,4.,1.,100.),'bass':(4.,5.,1.,40.)}[{True:'short',False:'long'}.get(track,track)]
+    T,P,LEAD,F1={'long':(6.,8.,3.,100.),'short':(3.,4.,1.,100.),'bass':(4.,5.,1.,40.),'positions':(3.,4.,1.,100.)}[{True:'short',False:'long'}.get(track,track)]
 def locate(y,G,use):
     h=deconv(y); B=480; e=np.log(np.add.reduceat(h**2,np.arange(0,len(h),B))+1e-12); e=np.maximum(e,np.r_[e[1:],e[-1]]); lo=np.median(e)
     slot=lambda g:[int(round((g/FS+LEAD+k*P)*FS/B)) for k in range(4)]
@@ -164,13 +172,13 @@ def locate(y,G,use):
         s=[sum(e[q+p] if 0<=q+p<len(e) else lo for p in ps) for q in range(a,b)]; i=int(np.argmax(s)); return a+i,s[i]/len(ps)-lo
     t,sc=best([p for g in G for p in slot(g)],-G[use[0]]//B-200,max(1,len(e)-G[-1]//B)); return t*B,sc,[best(slot(g),t-300,t+300)[0]*B+g for g in (G[i] for i in use)]
 def split(paths):
-    """one recording of the long track, or one or two of the short one. Writes L1 R1 (L2 R2) and returns their names"""
+    """one recording of the long track or of the one with positions, or one or two of the short one. Writes L1 R1 ... and returns their names"""
     out=[]
     for x in paths:
         x=load(x); y=x[:,np.argmax((x**2).sum(0))]; R={}
-        for k,G,use in (('short',SHORT,[0,1]),('bass',BASS,[0,1]),('long',GUIDE,[2,3,4,5])): timing(k); R[k]=(locate(y,G,use),G,use)
-        k=max(R,key=lambda k:R[k][0][1]); short=k!='long'; timing(k); (t,_,Q),G,use=R[k]; print(f'  {k} track'); L=int((LEAD+4*P)*FS)
-        for g,q,n in zip((G[i] for i in use),Q,('L1','R1','L2','R2') if not short else (('L1','R1') if not out else ('L2','R2'))):
+        for k,G,use in (('short',SHORT,[0,1]),('bass',BASS,[0,1]),('positions',POSITIONS,list(range(1,9))),('long',GUIDE,[2,3,4,5])): timing(k); R[k]=(locate(y,G,use),G,use)
+        k=max(R,key=lambda k:R[k][0][1]); short=k in ('short','bass'); timing(k); (t,_,Q),G,use=R[k]; print(f'  {k} track'); L=int((LEAD+4*P)*FS)
+        for g,q,n in zip((G[i] for i in use),Q,('CL','CR','EL','ER','DL','DR','L2','R2') if k=='positions' else ('L1','R1','L2','R2') if not short else (('L1','R1') if not out else ('L2','R2'))):
             a=max(q-FS//2,0); 
             if q+LEAD*FS<0 or q+L-FS//2>len(y): print(f'  {n}: MISSING, recording started late or stopped early'); continue
             c=y[a:q+L+FS]; print(f'  {n}: starts at {q/FS:.1f} s, peak {20*np.log10(np.abs(c).max()):.0f} dBFS, offset {(q-g-t)/FS:+.2f} s')
@@ -182,17 +190,26 @@ def preecho(H,C):
     w=np.clip(np.log2(np.maximum(f,1)/300)*3,0,1)*np.clip(np.log2(3500/np.maximum(f,1))*3,0,1)
     e=(np.fft.irfft((H@C).sum(2)*w[:,None]*np.exp(-J*.05)[:,None],N,axis=0)**2).sum(1); k=int(np.argmax(np.convolve(e,np.ones(48),'same'))); return 10*np.log10(e[max(0,k-1920):k-240].sum()/e.sum()+1e-9)
 def filters(a):
-    d=sf.info(a[0]).duration; timing('short' if d<20 else 'bass' if d<27 else 'long'); print('Recordings'); I=[measure(p) for p in a]; C0=align(matrix_fdw(I[0],I[1]))[1]; F={ALIGN:C0}; full=matrix(I[0],I[1],.08)
+    d=sf.info(a[0]).duration; timing('short' if d<20 else 'bass' if d<27 else 'long'); print('Recordings'); I=[measure(p) for p in a]; side=I[2:6] if len(I)==8 else []; I=I[:2]+I[6:] if side else I; C0=align(matrix_fdw(I[0],I[1]))[1]; F={ALIGN:C0}; full=matrix(I[0],I[1],.08)
     print(f'  speaker angles used: {ANGLES[0]:.0f} and {ANGLES[1]:.0f} deg'); out={'H':np.stack([window(I[0],.06),window(I[1],.06)])}
-    def one(k,J2):
-        d,w,b=VIRT[k]; A,c=align(matrix_fdw(J2[0],J2[1],*w),False); C=design(A,c,d,b,LOW.get(k),CAP.get(k)); return voice(A,C) if k in VOICE else C
+    pairs=[(side[0],side[1],-SHIFT),(side[2],side[3],SHIFT)] if side else []
+    def one(k,J2,more=()):
+        d,w,b=VIRT[k]; A,c=align(matrix_fdw(J2[0],J2[1],*w),False); As=[A]+[align(matrix_fdw(l,r,*w),False)[0] for l,r,_ in more]
+        C=design(As,c,d,b,LOW.get(k),CAP.get(k),[0.]+[x for _,_,x in more]); return voice(As,C) if k in VOICE else C
     chk={}
-    for k in VIRT: F[k]=chk[k]=one(k,I[:2]); F[k]=(F[k]+one(k,I[2:]))/2 if k in BOTH and len(I)==4 else F[k]
+    for k in VIRT: F[k]=chk[k]=one(k,I[:2],pairs); F[k]=(F[k]+one(k,I[2:]))/2 if k in BOTH and len(I)==4 and not side else F[k]
     for k,C in F.items(): out[k]=trim(np.roll(np.fft.irfft(C,N,axis=0),N//4,axis=0))
     print('\nPre-echo of the voice at the ears, dB (lower is better):',{k:round(float(preecho(full,C)),1) for k,C in F.items()})
     if len(I)==4:
         print('\nSecond take, never seen by the filters. Closeness to the target in dB, aligned only -> with filter\n              150-300        300-700        700-1500       1500-3000 Hz')
         for k,(d,w,b) in VIRT.items(): B=align(matrix_fdw(I[2],I[3],*w),False)[0]; print(f'{k:10s}',*(f'{x:5.1f} -> {y:4.1f} ' for x,y in zip(fit(B,C0,d),fit(B,chk[k],d))))
+    if side:
+        print(f'\nOne head position against three. Closeness to the target in dB, aligned only -> one position -> three\n{"":31s}150-300              300-700              700-1500             1500-3000 Hz')
+        for k in ('Sala 30° mais','Sala máxima'):
+            d,w,b=VIRT[k]; C1=one(k,I[:2])
+            for n,l,r,x in [('middle, second time',I[2],I[3],0.)]+[(n,*p) for n,p in zip(('left','right'),pairs)]:
+                B=align(matrix_fdw(l,r,*w),False)[0]; print(f'{k:14s}{n:20s}',*(f'{u:5.1f} ->{v:5.1f} ->{z:5.1f} ' for u,v,z in zip(*(fit(B,q,d,x) for q in (C0,C1,F[k])))))
+        print('Only the middle, second time, is new to both filters. The sides are new to the one-position filter only.')
     np.savez('filters.npz',**out); print('\nfilters.npz written')
 def run(c,x): return np.stack([sum(fftconvolve(x[:,j],c[:,i,j]) for j in range(2)) for i in range(2)],1)
 def loud(x,H):
@@ -234,7 +251,7 @@ if __name__=='__main__':
     if '--angles' in c: i=c.index('--angles'); ANGLES[:]=map(float,c[i+1:i+3]); del c[i:i+3]
     if c[0]=='sweep': sf.write('XTC_sweep.wav',sweep_file(),FS,subtype='PCM_24')
     elif c[0]=='split' and len(c)>1: split(c[1:])
-    elif c[0]=='filters' and len(c) in (3,5): filters(c[1:])
+    elif c[0]=='filters' and len(c) in (3,5,9): filters(c[1:])
     elif c[0]=='apply' and len(c)>1: apply(c[1:])
     elif c[0]=='all' and len(c)>1: w=[q for q in c[1:] if os.path.isfile(q)]; filters(split(w)); export(' '.join(q for q in c[1:] if q not in w) or 'Carro')
     elif c[0]=='export': export(' '.join(c[1:]) or 'Tesla')

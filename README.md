@@ -39,7 +39,9 @@ python3 xtc.py all recording.wav "My car" --pos 45 38 62 45 98 62     XTC_filtro
 
 `XTC_curta.flac` (57 s) does the same without the level checks: ten seconds, left ear, ten seconds, right ear. Play it twice for a second take: `python3 xtc.py all first.wav second.wav "My car" --pos ...`
 
-`XTC_graves.flac` (65 s) is laid out the same way, with sweeps from 40 Hz instead of 100, to measure the bass from about 50 Hz up. The tool tells the three tracks apart by itself.
+`XTC_graves.flac` (65 s) is laid out the same way, with sweeps from 40 Hz instead of 100, to measure the bass from about 50 Hz up. The tool tells the tracks apart by itself.
+
+`XTC_posicoes.flac` (4 min 55 s) measures three head positions: in the middle, 2 cm to the left, 2 cm to the right, and in the middle again as a check. One filter is made from the first three. In simulation it stands head movement better and loses a little with the head in place. `python3 xtc.py all recording.wav "My car" --pos ...` as with the others.
 
 ### Without the guide
 `python3 xtc.py sweep` writes `XTC_sweep.wav` (36 s: left, right, left, right). Record the whole file four times, as L1, R1, L2 and R2, then run `filters` and `export`.

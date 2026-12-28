@@ -3,6 +3,7 @@
 !XTC_guia.flac
 !XTC_curta.flac
 !XTC_graves.flac
+!XTC_posicoes.flac
 *.npz
 key.txt
 XTC_filtro.json

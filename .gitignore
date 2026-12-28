@@ -7,3 +7,6 @@
 key.txt
 XTC_filtro.json
 __pycache__/
+lab/cdsp/gravacoes/
+lab/cdsp/build/
+lab/cdsp/v[0-9].json

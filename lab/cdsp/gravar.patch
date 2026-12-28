@@ -1,0 +1,59 @@
+--- dirac/usbnet.c	2026-12-26 02:08:23.881218504 +0000
++++ dirac-gravar/usbnet.c	2026-12-28 02:22:13.601823932 +0000
+@@ -1,7 +1,7 @@
+ /* Stands in for the USB port of one program. Loaded into the official minidsp_dirac (DYLD_INSERT_LIBRARIES), it answers the ten IOKit functions
+    that program uses to reach a USB HID device: there is one device, a C-DSP 8x12 DL, and its 64-byte reports go over TCP to whoever has the real
+    one (usbhost on this Mac, or the ESP32). Nothing is looked at or changed on the way. The rest of the program is not touched.
+-   USBNET=address[:port], 127.0.0.1:5334 if not set. USBNET_LOG=file writes the command and size of each report, never what is in it. */
++   USBNET=address[:port], 127.0.0.1:5334 if not set. USBNET_LOG=file writes each report, except licence and identity. */
+ #include <CoreFoundation/CoreFoundation.h>
+ #include <IOKit/hid/IOHIDLib.h>
+ #include <errno.h>
+@@ -38,11 +38,22 @@
+ static void *on_removal_ctx;
+ static FILE *lg;
+ 
++/* RECORDING COPY: also writes what is in each report. Never for commands 40 and 02 (licence and what identifies the unit), nor for reads of FFxx,
++   nor for their answers: of those only the command and the size, as before. */
++static volatile int hidden;                /* the last question was one of those */
+ static void say(const char *dir, const uint8_t *d) {
++    int sent = dir[0] == '-';
++    if (sent) hidden = !(d[1] == 0x13 || d[1] == 0x04 || (d[1] == 0x05 && d[2] != 0xff) || d[1] == 0x06 || d[1] == 0x07 || d[1] == 0x12 || d[1] == 0x19 ||
++                         d[1] == 0x24 || d[1] == 0x25 || d[1] == 0x26 || d[1] == 0x30 || (d[1] >= 0x38 && d[1] <= 0x3f && d[1] != 0x3d));
+     if (!lg) return;
+     struct timeval t;
+     gettimeofday(&t, NULL);
+-    fprintf(lg, "%ld.%03d %s command %02X, %d bytes\n", (long)t.tv_sec, (int)(t.tv_usec / 1000), dir, d[1], d[0]);
++    fprintf(lg, "%ld.%03d %s command %02X, %d bytes", (long)t.tv_sec, (int)(t.tv_usec / 1000), dir, d[1], d[0]);
++    if (!hidden) {
++        fputs(" | ", lg);
++        for (int i = 0, n = d[0] < SIZE ? d[0] + 1 : SIZE; i < n; i++) fprintf(lg, "%02x", d[i]);
++    }
++    fputc('\n', lg);
+     fflush(lg);
+ }
+ static int all(int s, void *p, size_t n, int send_) {
+--- dirac/dirac.sh	2026-12-26 02:30:15.001027836 +0000
++++ dirac-gravar/dirac.sh	2026-12-28 02:22:13.602780224 +0000
+@@ -41,16 +41,18 @@
+   sleep 1
+   kill -0 "$host" 2>/dev/null || { cat build/host.log; host=; exit 1; }
+ fi
+-: > build/usb.log
++mkdir -p gravacoes
++rec="$PWD/gravacoes/$(date +%Y-%m-%d_%H%M%S).txt"
++: > "$rec"
+ # minidsp_dirac writes in the preset in use and does not change its stamp: the copies the bench keeps are not to be trusted after this
+ [ -f ../copies.json ] && echo '{}' > ../copies.json
+ echo "Starting minidsp_dirac. When it says it is connected to the DSP, open Dirac Live. Ctrl+C to stop."
+-echo "Logs: build/program.log, build/usb.log (commands and sizes only), build/host.log"
++echo "Logs: build/program.log, $rec (recording), build/host.log"
+ shift
+ show=
+ [ "${1:-}" = open ] && { show=1; shift; }
+ : > build/program.log
+-USBNET=$to USBNET_LOG="$PWD/build/usb.log" DYLD_INSERT_LIBRARIES="$PWD/build/usbnet.dylib" ./build/minidsp_dirac "$@" <&0 > >(tee build/program.log) 2>&1 &
++USBNET=$to USBNET_LOG="$rec" DYLD_INSERT_LIBRARIES="$PWD/build/usbnet.dylib" ./build/minidsp_dirac "$@" <&0 > >(tee build/program.log) 2>&1 &
+ main=$!
+ if [ -n "$show" ]; then
+   for _ in $(seq 40); do

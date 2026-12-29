@@ -10,10 +10,10 @@ for n,m in enumerate(M):
     g=lambda k,c:np.array([struct.unpack('<f',m[k+i][0])[0] for i in range(c)]);row=[]
     print('export',n+1,'zeros block all zero:',all(m[BASE+STEP*c+11+i][0]==b'\0'*4 for c in range(7) for i in range(31)))
     for c in range(7):
-        b=BASE+STEP*c;F=g(b+43,640)[::-1];q=g(b+683,150).reshape(30,5);w=2*np.pi*f/48000
+        b=BASE+STEP*c;F=g(b+43,640);q=g(b+683,150).reshape(30,5);w=2*np.pi*f/48000
         h=freqz(F,1,w)[1];use=0;rad=0
         for x in q:
-            if x.any(): use+=1;h=h+freqz(x[:3],[1,-x[3],-x[4]],w)[1];rad=max(rad,abs(np.roots([1,-x[3],-x[4]])).max())
+            if x.any(): use+=1;h=h+freqz(x[:3],[1,-x[3],-x[4]],w)[1]*np.exp(-640j*w);rad=max(rad,abs(np.roots([1,-x[3],-x[4]])).max())
         gd=20*np.log10(abs(h)+1e-12);row.append(gd);k=abs(F).argmax()
         s=[round(float(np.interp(z,f,gd)),1) for z in(40,63,100,200,400,1000,3000,8000,15000)]
         print(f' D{c+1} tap max {F[k]:.3f} em {k} ({k/48:.1f} ms), IIR usados {use}, raio {rad:.5f}, dB:',s)

@@ -22,7 +22,7 @@ With the head 3 cm to the side the gain above 1.5 kHz is gone; at 6 cm it is wor
 ## What an export of Dirac Live writes
 Seen by recording four normal exports with the owner's licence (`gravar.patch` for the USB bridge of the c-dsp project). The contents of the licence and identity commands are never recorded. The recordings are not in this repository.
 
-For channel c (0 to 7), b = 1976 + 833 c: gain at b+3, delay at b+6, FIR at b+43 (640 float32, last tap first), 30 biquads at b+683 (b0 b1 b2 -a1 -a2), in parallel with the FIR. Main tap always at 255 samples (5.3 ms). No checksum in what is sent. Check: FIR plus biquads gives 0.0 dB outside the corrected range.
+For channel c (0 to 7), b = 1976 + 833 c: gain at b+3, delay at b+6, FIR at b+43 (640 float32, first tap first), 30 biquads at b+683 (b0 b1 b2 -a1 -a2), added to the FIR but fed 640 samples later: they carry on where it ends (measured at the RCA outputs on 29 December 2026). Main tap always at 384 samples (8.0 ms). No checksum in what is sent. Check: FIR plus biquads gives 0.0 dB outside the corrected range.
 
 ## Tests on the real DSP (channel D7)
 - Flash: all 790 values equal to the export.

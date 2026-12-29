@@ -109,7 +109,7 @@ def recorded():
                 for i in range((n - 5) // 4): m[a + i] = x[5 + 4 * i:9 + 4 * i]
     return b"".join(m.get(START + i, b"\0" * 4) for i in range(N))
 def ours():
-    t = [0.0] * FIR; t[FIR - 1 - 255] = 0.5       # delay of 255 samples, like Dirac, and -6 dB. Kept from the last tap to the first
+    t = [0.0] * FIR; t[384] = 0.5       # delay of 384 samples, like Dirac, and -6 dB. Kept from the first tap to the last
     return struct.pack("<%df" % N, *t, *[0.0] * IIR)
 
 def main(what):

@@ -2,7 +2,7 @@
 
 Question: can the crosstalk filter run in the DSP that is already in the car, in the place of the Dirac filters?
 
-**So far:** the real DSP took an FIR of ours in its playing memory, kept its flash as it was, and went back to the original after a power cycle. On 29 December 2026, measured at its RCA outputs, **our FIR changes the sound as calculated**. A real crosstalk filter has not been tried in it yet.
+**So far:** the real DSP took an FIR of ours in its playing memory, kept its flash as it was, and went back to the original after a power cycle. On 29 December 2026, measured at its RCA outputs, **our FIR changes the sound as calculated**. A made-up crosstalk filter of four FIRs was stored in a preset, played as calculated, and survived a power cycle and preset changes. A filter from a recording in a real car has not been tried.
 
 ## Idea
 Routing and Mixer sit before and after the eight Dirac FIRs, so four of them make a 2x2 filter: L>L, L>R, R>L, R>R for mids and tweeters. Sub and woofers keep Dirac on three other channels. Each FIR has 640 taps (13.3 ms).
@@ -41,10 +41,21 @@ Left output against the right one, which is not touched. Playing memory only.
 
 So the biquads can be switched off with zeros in the playing memory, though they always read as zeros. What is left at -20 dB is in the lows, and is the crosstalk between the two sides that was already there (-20 dB at 20 Hz).
 
+## Crosstalk filter in the DSP (29 December 2026, `xtc4.py`, `gravar4.py`)
+Input 1 goes to D1 (output 1) and D4 (output 2), input 2 to D2 (output 2) and D5 (output 1). The filter undoes a made-up car without reflections, 250 to 3000 Hz, 640 taps, 5.2 dB of gain.
+
+- All four paths within -39 to -43 dB of the calculation: from the playing memory, stored and loaded again, after a power cycle, and after going to preset 2 and back.
+- Separation at the ears of that car, 300-700 / 700-1500 / 1500-3000 Hz: 4 dB without filter, 26 / 35 / 21 calculated, 26 / 34 / 21 with what came out of the DSP. A real car has reflections and a head that moves: expect much less.
+- Stored as Dirac Live does it: command 13 to the flash only (flag 40), then `25 pp 02` to load. The other three presets did not change, and the first was put back as it was.
+- A preset change is 4 s without sound, with clicks of 1 to 3 ms about 45 dB below the most the DSP can give (at -20 dB of volume). Writing a filter while sound plays clicks at -12 to -16 dB of a tone.
+- The on/off words of Routing and Mixer always read back as 1 in the playing memory. Take them from the flash.
+- The USB Audio CODEC interface has one sample between its two sides, both playing and recording. Shown with crossed cables; `xtc4.py` takes it out.
+
 ## Files
+- `xtc4.py`: the four filters, playing memory only. `gravar4.py`: stores them in preset 1, checks, and puts it back.
 - `medir.py`: sweeps through the DSP with an audio interface. `presets.py`: does the sound change with each form of the preset command?
 - `testar.py`: the write test. Amplifiers off. It can only write inside the FIR of D7 and only in the playing memory. It needs the recordings and `build/usbhost`, so it runs in the bench folder, not here.
 - `analisar.py`, `sequencia.py`, `filtros.py`: read recordings. They do not talk to the DSP.
 
 ## Open
-Clicks while writing with music, four channels at a time, and a real crosstalk filter.
+A filter from a recording in a real car, and whether it sounds better than Dirac there.

@@ -51,7 +51,23 @@ Input 1 goes to D1 (output 1) and D4 (output 2), input 2 to D2 (output 2) and D5
 - The on/off words of Routing and Mixer always read back as 1 in the playing memory. Take them from the flash.
 - The USB Audio CODEC interface has one sample between its two sides, both playing and recording. Shown with crossed cables; `xtc4.py` takes it out.
 
+## Do the filters of Dirac Live play as we read them? (29 December 2026, `dirac_real.py`)
+Seven filters of a real export, one at a time in D1, playing memory only. All seven agree with what the coefficients, gain and delay say: -25 to -31 dB of difference, -32 to -42 dB once the leak of the audio interface is taken out (from its output to its input, 16 ms ahead of the sound that goes through the DSP). So nothing else happens in a channel.
+
+## Keeping the filters of Dirac (`sim_dois.py`, 40 made-up cars)
+Error of position only, without the colour of the sound, mean of three bands, dB; and ups and downs of a centred voice. Dirac is a simple stand-in here: one minimum-phase EQ per side.
+
+| Filters | Head in place | 3 cm aside | Voice |
+|---|---|---|---|
+| Dirac only | -4.6 | -4.6 | 5.2 dB |
+| Dirac on D1 and D2, crossed ones ours | -6.4 | -5.9 | 5.1 |
+| Dirac outside 250-3500 Hz, all four ours inside | -7.9 | -6.7 | 2.4 |
+| All four from nothing | -8.1 | -6.9 | 2.3 |
+
+Plan for the car: preset 1 Dirac only, preset 2 the same with D4 and D5 of ours, preset 3 the third row.
+
 ## Files
+- `dirac_real.py`: needs an export of one's own, which is not here. `sim_dois.py [cars] [processes]`: the table above.
 - `xtc4.py`: the four filters, playing memory only. `gravar4.py`: stores them in preset 1, checks, and puts it back.
 - `medir.py`: sweeps through the DSP with an audio interface. `presets.py`: does the sound change with each form of the preset command?
 - `testar.py`: the write test. Amplifiers off. It can only write inside the FIR of D7 and only in the playing memory. It needs the recordings and `build/usbhost`, so it runs in the bench folder, not here.
